@@ -291,12 +291,15 @@ function stepDarts(b, s) {
   const st = b.state;
   const a = local(b, s.prev.x, s.prev.z);
   const p = local(b, s.player.x, s.player.z);
+  // The plate clicks when stepped onto (or swept across), not while stood on:
+  // standing still on it after a volley doesn't bring the next one.
+  const lo = Math.min(a.along, p.along);
+  const hi = Math.max(a.along, p.along);
+  const crossed = !s.air && lo <= BOOBY_RULES.plateHalf && hi >= -BOOBY_RULES.plateHalf && Math.abs(p.lat) <= HALF;
+  const wasOn = st.on;
+  st.on = !s.air && Math.abs(p.along) <= BOOBY_RULES.plateHalf && Math.abs(p.lat) <= HALF;
   if (st.clickAt == null) {
-    if (s.now < st.armedAt || s.air) return;
-    const lo = Math.min(a.along, p.along);
-    const hi = Math.max(a.along, p.along);
-    const onPlate = lo <= BOOBY_RULES.plateHalf && hi >= -BOOBY_RULES.plateHalf && Math.abs(p.lat) <= HALF;
-    if (onPlate) st.clickAt = s.now; // the click: the darts are coming
+    if (s.now >= st.armedAt && crossed && !wasOn) st.clickAt = s.now; // the click: the darts are coming
     return;
   }
   if (s.now - st.clickAt < BOOBY_RULES.dartDelayMs) return;

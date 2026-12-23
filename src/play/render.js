@@ -11,7 +11,7 @@ import { createPost, DEFAULT_GRADING } from './post.js';
 import { texturePaths, roomProps, propModels } from './themes.js';
 import { emberGeometry, emberMaterial, emberPoints, setLavaGlow } from './lava-art.js';
 
-const WALL_H = 5.4;
+export const WALL_H = 5.4;
 const RISE_MS = 1300;
 export const SLAM_MS = 400; // a sealed road's door slams down
 const DUST_MS = 900;
@@ -192,10 +192,14 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const h = block.h * CELL;
     const cx = (block.i0 + (block.w - 1) / 2) * CELL;
     const cz = (block.j0 + (block.h - 1) / 2) * CELL;
-    const floor = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.floor);
-    floor.position.set(cx, -0.15, cz);
-    floor.receiveShadow = true;
-    group.add(floor);
+    const holes = floorHoles.get(block.id);
+    if (holes?.length) floorAround(group, block, holes);
+    else {
+      const floor = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.floor);
+      floor.position.set(cx, -0.15, cz);
+      floor.receiveShadow = true;
+      group.add(floor);
+    }
     if (!theme?.noCeiling) {
       const ceiling = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.ceiling);
       ceiling.position.set(cx, WALL_H, cz);
@@ -211,6 +215,17 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
 
     const exitAt = new Map(block.exits.map((e) => [`${e.cell[0]},${e.cell[1]},${e.dir}`, e]));
+    // A neighbour's sealed doorway already stands on this edge (a booby trap's
+    // ceiling drop sealed it from this side): don't put a second wall in it.
+    const sealedFrom = new Set();
+    for (const b of level.blocks) {
+      if (b === block) continue;
+      for (const e of b.exits) {
+        if (e.state !== 'sealed') continue;
+        const { di, dj } = DIRS[e.dir];
+        sealedFrom.add(`${e.cell[0] + di},${e.cell[1] + dj},${DIRS[e.dir].opposite}`);
+      }
+    }
     for (const [i, j] of block.cells) {
       for (const dir of Object.keys(DIRS)) {
         const { di, dj } = DIRS[dir];
@@ -219,6 +234,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         if (inside || isOpen(level, [i, j], nb)) continue;
         const exit = exitAt.get(`${i},${j},${dir}`);
         if (exit && slamming.has(exit.id)) continue;
+        if (!exit && sealedFrom.has(`${i},${j},${dir}`)) continue;
         wallAt(group, i, j, dir, exit ? exit.state : 'wall');
       }
     }
@@ -446,6 +462,40 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     addWater(entry.group, block);
   }
 
+  // Holes in a block's floor (a sprung trapdoor): block id -> [{ i, j, half }].
+  // The cell is floored round a square hole of side 2*half; the top faces keep
+  // the floor's world-frame UVs (floorUv), so the pattern runs on unbroken.
+  const floorHoles = new Map();
+  function floorAround(group, block, holes) {
+    const piece = (x0, x1, z0, z1) => {
+      if (x1 - x0 < 1e-3 || z1 - z0 < 1e-3) return;
+      const m = new THREE.Mesh(topUv(cellUv(new THREE.BoxGeometry(x1 - x0, 0.3, z1 - z0)), (x0 + x1) / 2, (z0 + z1) / 2), mat.floor);
+      m.position.set((x0 + x1) / 2, -0.15, (z0 + z1) / 2);
+      m.receiveShadow = true;
+      group.add(m);
+    };
+    const H = CELL / 2;
+    for (const [i, j] of block.cells) {
+      const x = i * CELL;
+      const z = j * CELL;
+      const hole = holes.find((o) => o.i === i && o.j === j);
+      if (!hole) { piece(x - H, x + H, z - H, z + H); continue; }
+      const a = Math.min(H - 0.05, hole.half);
+      piece(x - H, x + H, z - H, z - a);
+      piece(x - H, x + H, z + a, z + H);
+      piece(x - H, x - a, z - a, z + a);
+      piece(x + a, x + H, z - a, z + a);
+    }
+  }
+  function setFloorHole(level, blockId, cell, half) {
+    const list = floorHoles.get(blockId) ?? [];
+    if (list.some((o) => o.i === cell[0] && o.j === cell[1])) return;
+    list.push({ i: cell[0], j: cell[1], half });
+    floorHoles.set(blockId, list);
+    const block = level.blocks.find((b) => b.id === blockId);
+    if (block && blockMeshes.has(blockId)) refreshBlock(level, block);
+  }
+
   function addBlock(level, block, animate = true) {
     const group = buildBlockGroup(level, block);
     if (animate) group.position.y = -WALL_H - 0.5;
@@ -484,6 +534,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     disposeGroup(entry.group);
     blockMeshes.delete(id);
     waterCuts.delete(id);
+    floorHoles.delete(id);
     for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === id) torchSpots.splice(k, 1);
   }
 
@@ -890,6 +941,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     for (const { group } of blockMeshes.values()) { world.remove(group); disposeGroup(group); }
     blockMeshes.clear();
     waterCuts.clear();
+    floorHoles.clear();
     torchSpots.length = 0;
     for (const s of slams) { world.remove(s.slab); disposeGroup(s.slab); }
     slams.length = 0;
@@ -1104,7 +1156,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
   }
 
-  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 // Box (or plane, faces = 1) UVs in 3 m cells on every face, so one shared
@@ -1122,6 +1174,18 @@ function cellUv(geo, faces = 6) {
     const [su, sv] = spans[Math.floor(n / per)];
     uv.setXY(n, uv.getX(n) * su / CELL, uv.getY(n) * sv / CELL);
   }
+  return geo;
+}
+
+// The top face (+y) of a box centred at (cx, cz) gets the floor's world-frame
+// UVs: u = (x + 1.5) / 3, v = (1.5 - z) / 3, the same as a whole block's floor
+// modulo whole cells (the floor's texture repeats are whole numbers per cell).
+function topUv(geo, cx, cz) {
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const per = uv.count / 6;
+  for (let n = 2 * per; n < 3 * per; n++) uv.setXY(n, (pos.getX(n) + cx + CELL / 2) / CELL, (CELL / 2 - (pos.getZ(n) + cz)) / CELL);
+  uv.needsUpdate = true;
   return geo;
 }
 

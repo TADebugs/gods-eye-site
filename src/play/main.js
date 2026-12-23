@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, findExit, openExits, spawnCell, toCell } from './grid.js';
-import { createRenderer, SLAM_MS } from './render.js';
+import { createRenderer, SLAM_MS, WALL_H } from './render.js';
 import {
   applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, roadSide, scheduleForLevel, sealByGod, unfoundBlocks,
 } from './forks.js';
-import { createEnemies } from './enemies.js';
+import { createEnemies, RULES } from './enemies.js';
 import { loadModels, whiten } from './models.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
@@ -12,6 +12,8 @@ import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHaza
 import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
+import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, placeBooby, removeBoobiesIn, stepBooby } from './booby.js';
+import { createBoobyArt } from './booby-art.js';
 import { readQuality, stepQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
@@ -35,7 +37,7 @@ try {
 const { camera } = gfx;
 
 const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100, sparedThisLevel: false };
-const run = { level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], best: Number(localStorage.getItem('godseye-best') || 0) };
+const run = { boobySeen: new Set(), level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], best: Number(localStorage.getItem('godseye-best') || 0) };
 const keys = new Set();
 let playing = false;
 let looking = false;
@@ -50,6 +52,7 @@ let eventLog = createEventLog();
 let quipper = createQuipper();
 let lastLookT = 0; // run seconds of GOD's last look: events since then go in his state
 let quietUntil = 0; // a look's question (or the crack line) is not talked over by quips
+let tauntUntil = 0; // a booby trap's taunt holds the line this long, even against a look's question
 let lastFrame = performance.now();
 
 // levelEpoch: bumped by startLevel. Game timers go through `later`, so a timer
@@ -81,6 +84,19 @@ const hazardArt = createHazardArt(gfx.scene, {
   surfaces: gfx.surfaces, cutWater: gfx.cutWater,
 });
 let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
+
+// Hidden booby traps: rules in booby.js (level.boobies), their look in booby-art.js.
+const boobyArt = createBoobyArt(gfx.scene, {
+  blockY: gfx.blockY, surfaces: gfx.surfaces, cutWater: gfx.cutWater, reduced: () => reducedQuery.matches, envMap: gfx.envMap,
+  floorHole: (blockId, cell, half) => gfx.setFloorHole(run.level, blockId, cell, half),
+  wallH: WALL_H, noCeiling: () => Boolean(theme?.noCeiling),
+});
+const ALIVE_LIMITS = { white: RULES.white.max, red: RULES.red.max, fox: RULES.fox.max };
+const tuning = { fallMs: 700 }; // a trapdoor's fall: the drop into the dark, then you wake by a door (debug may slow it)
+const FLING_S = 0.5; // a spring's throw is spread over its hop
+let falling = null; // { at, x, z, cell: [i, j], hx, hz } while dropping through a hatch
+let fling = null; // { x, z, left } metres of a spring's throw still to travel
+let shakeUntil = 0; // a ceiling slab landing shakes the camera
 
 const enemies = createEnemies(gfx.scene, {
   // Angels and the fox walk round the corner props as the player does.
@@ -146,6 +162,11 @@ function startLevel(number) {
   levelEpoch.value++;
   gfx.clearWorld();
   hazardArt.clear();
+  boobyArt.clear();
+  falling = null;
+  fling = null;
+  shakeUntil = 0;
+  $('fx-look').classList.remove('on');
   enemies.clear();
   pending = [];
   hazardDebt = 0;
@@ -162,6 +183,8 @@ function startLevel(number) {
   run.level = createLevel(number);
   run.level.hazards = [];
   run.level.hazardMem = undefined;
+  run.level.boobies = [];
+  run.level.boobyMem = undefined;
   run.number = number;
   run.killsLevel = 0;
   run.spawnedThisLevel = 0;
@@ -183,7 +206,7 @@ function startLevel(number) {
 }
 
 function startRun() {
-  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now() });
+  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now(), boobySeen: new Set() });
   eventLog = createEventLog();
   quipper = createQuipper();
   lastLookT = 0;
@@ -253,6 +276,7 @@ function godState(now) {
     theme: theme.name,
     trap_set: theme.traps,
     hazard_level: hazardLevelFor(run.number),
+    booby_budget: Math.max(0, boobyCountFor(run.number) - (run.level.boobies?.length ?? 0)),
     events: eventLog.since(lastLookT).slice(-EVENTS_PER_LOOK),
     habits: habits(run.forkLog, eventLog),
     // Levels 4, 8, 12...: the first look of the level carries the crack question.
@@ -278,7 +302,7 @@ async function look(now, reason) {
   const unfound = unfoundBlocks(run.level);
   const views = gfx.capture(player, {
     blocks: unfound,
-    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound)],
+    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound), ...boobyArt.hiddenObjects()],
   });
   uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
   $('frame-player').src = views.player;
@@ -314,7 +338,10 @@ async function look(now, reason) {
   }
 
   setText('intent', plan.intent, 6500);
-  setText('lucifer', plan.lucifer_question, 9000);
+  // A booby trap's taunt that just landed keeps the line; the question follows it.
+  const wait = tauntUntil - performance.now();
+  if (wait > 0) uiAfter('text:lucifer', wait, () => { if (epoch === levelEpoch.value) setText('lucifer', plan.lucifer_question, 9000); });
+  else setText('lucifer', plan.lucifer_question, 9000);
   quietUntil = performance.now() + (state.crack_due ? 9000 : 4000);
   $('eye').classList.remove('looking');
   $('eye-label').textContent = plan.source === 'live' ? 'GOD HAS DECIDED' : 'GOD HAS DECIDED · STAND-IN';
@@ -479,6 +506,7 @@ function settleFork(res, by) {
     gfx.sealExit(level, sealed.exitId, reduced || unseen);
     for (const id of sealed.removedIds) gfx.removeBlock(id, reduced || unseen ? 0 : SLAM_MS);
     removeTrapsIn(sealed.removedIds, reduced || unseen ? 0 : SLAM_MS);
+    for (const b of removeBoobiesIn(level, sealed.removedIds)) boobyArt.remove(b.id, reduced || unseen ? 0 : SLAM_MS);
     if (forkCells) enemies.removeInBlocks(forkCells, sealed.removedIds);
   }
   forkCells = null;
@@ -535,6 +563,12 @@ function tickForks(now) {
 function syncWayUp() {
   if (run.level.wayUp === shownWayUp) return;
   shownWayUp = run.level.wayUp;
+  // The way up moved beside an unfired booby trap: the trap goes (never one by the way up).
+  const evict = new Set(boobiesNearWayUp(run.level));
+  if (evict.size) {
+    run.level.boobies = run.level.boobies.filter((b) => !evict.has(b));
+    for (const b of evict) boobyArt.remove(b.id);
+  }
   gfx.setWayUp(shownWayUp);
   updateLevelHud();
   drawMap(true);
@@ -592,6 +626,7 @@ function executePlan(plan, lookAt = performance.now()) {
     else if (forceFork) applied.push({ summary: 'THE COVENANT: no road fits yet; next look tries again', ok: false });
   }
   if (fork) forceFork = false;
+  if (plan.booby) placePlanBooby(plan.booby, request && fork ? fork : null, applied);
   // No fork could be planned: the earned way up appears where the player is.
   if (earned && !level.wayUp && !level.openFork && wayUpHere()) applied.push({ summary: 'THE COVENANT put the way up in your room', ok: true });
   syncWayUp();
@@ -615,6 +650,7 @@ function executePlan(plan, lookAt = performance.now()) {
         player.x = tx;
         player.z = tz;
         run.level.hazardMem = undefined; // no swept line from where the player was
+        run.level.boobyMem = undefined;
         applied.push({ summary: `teleported the player to ${block.id}`, ok: true });
       } else applied.push({ summary: `teleport to ${block.id}: refused, enemies too close`, ok: false });
     }
@@ -672,6 +708,7 @@ function clearOfProps(level, x0, z0, x, z, r = 0.35) {
 const canWalk = (level, x0, z0, x, z) => canStand(level, x0, z0, x, z) && clearOfProps(level, x0, z0, x, z);
 
 function updatePlayer(dt, now) {
+  if (falling) { tickFall(now); return; }
   const frozen = enemies.frozen(now);
   const prevX = player.x;
   const prevZ = player.z;
@@ -688,6 +725,7 @@ function updatePlayer(dt, now) {
     if (canWalk(run.level, player.x, player.z, nx, player.z)) player.x = nx;
     if (canWalk(run.level, player.x, player.z, player.x, nz)) player.z = nz;
   }
+  if (fling) tickFling(dt);
   const { landed, jumped } = stepMotion(motion, dt, now, { frozen });
   if (landed && !reducedQuery.matches) dipStartedAt = now;
   if (jumped) {
@@ -709,11 +747,19 @@ function updatePlayer(dt, now) {
   tickForks(now);
   tickHazards(dt, now);
   if (!playing) return; // a trap killed the player
+  tickBooby(dt, now);
+  if (!playing || falling) return; // a booby trap killed the player, or opened under them
 
   const dipT = (now - dipStartedAt) / DIP_MS;
   const dip = dipT >= 0 && dipT < 1 ? DIP_M * Math.sin(Math.PI * dipT) : 0;
   camera.position.set(player.x, 1.7 + motion.y - dip, player.z);
   camera.rotation.set(player.pitch, player.yaw, 0);
+  if (now < shakeUntil && !reducedQuery.matches) {
+    const k = (shakeUntil - now) / 450;
+    camera.position.x += Math.sin(now * 0.09) * 0.06 * k;
+    camera.position.y += Math.sin(now * 0.13 + 1) * 0.05 * k;
+    camera.rotation.z = Math.sin(now * 0.07) * 0.015 * k;
+  }
 
   if (run.level.wayUp) {
     const wx = run.level.wayUp.i * CELL;
@@ -752,6 +798,7 @@ function tickHazards(dt, now) {
     player.z = j * CELL;
     Object.assign(motion, createMotion());
     level.hazardMem = undefined;
+    level.boobyMem = undefined;
     hazardDebt = 0;
     if (!reducedQuery.matches) flash($('fx-look'));
     if (!spared) toast('YOU FELL. YOU WAKE WHERE THE ROAD BEGAN.', true, 1800); // the spare's words win
@@ -768,6 +815,150 @@ function tickHazards(dt, now) {
     }
     // The rules remember where the player ended up, not where the push began.
     level.hazardMem = { x: player.x, z: player.z, known: true };
+  }
+}
+
+// ---------- booby traps ----------
+// GOD's booby trap from a plan: on a road of the fork he just built ('A'/'B'),
+// in the player's room ('room', from level 3; never the start room before
+// that), or a block id. An unknown or unfitting kind is repaired to another
+// that fits; the level's budget (boobyCountFor) is never exceeded.
+function placePlanBooby(want, fork, applied) {
+  const level = run.level;
+  if (!want || typeof want !== 'object') return;
+  if (level.boobies.length >= boobyCountFor(run.number)) { applied.push({ summary: 'booby trap: refused, this level has its share', ok: false }); return; }
+  let where = null;
+  const route = fork?.routes.find((r) => r.id === want.where);
+  if (route) where = [route.corridorId, route.roomId];
+  else if (want.where === 'room') {
+    const here = blockAt(level, ...toCell(player.x, player.z));
+    if (here && (run.number >= 3 || here !== 'B1')) where = [here];
+  } else if (typeof want.where === 'string' && level.blocks.some((b) => b.id === want.where)) where = [want.where];
+  if (!where) { applied.push({ summary: `booby trap at ${want.where}: refused, no such place`, ok: false }); return; }
+  const first = BOOBY_TYPES.includes(want.type) ? want.type : null;
+  const others = BOOBY_TYPES.filter((t) => t !== first).sort(() => Math.random() - 0.5);
+  for (const type of first ? [first, ...others] : others) {
+    const b = placeBooby(level, { type, where }, Math.random, theme);
+    if (!b) continue;
+    boobyArt.add(b, run.boobySeen);
+    const swapped = first && type !== first ? `, for ${first} (no place for it)` : '';
+    applied.push({ summary: `a hidden ${type.replace('_', ' ')} in ${b.blockId}${swapped}`, ok: true });
+    return;
+  }
+  applied.push({ summary: `booby trap ${want.type}: refused, nowhere fits`, ok: false });
+}
+
+function tickBooby(dt, now) {
+  const level = run.level;
+  const out = stepBooby(level, player, motion, dt, now, { wayUp: level.wayUp, aliveCounts: aliveCounts(), limits: ALIVE_LIMITS });
+  for (const e of out.events) {
+    run.boobySeen.add(e.kind);
+    logEvent(e, null);
+    taunt(e);
+  }
+  let spared = false;
+  if (out.damage > 0) {
+    const before = player.hp;
+    ({ spared } = applyDamage(player, out.damage));
+    run.damageTaken += before - player.hp;
+    flash($('fx-hurt'));
+    gfx.post.pulse('damage');
+    updateHp();
+    if (spared) toast('The Covenant spares you. Once.', false, 2600);
+    if (player.hp <= 0) { die(); return; }
+  }
+  if (out.respawnAt) { startFall(out.respawnAt, now, spared); return; }
+  if (out.push.x || out.push.z) {
+    fling = { x: out.push.x, z: out.push.z, left: 1 };
+    motion.vy = Math.max(motion.vy, out.push.y);
+    motion.grounded = false;
+    if (!reducedQuery.matches) flash($('fx-look'));
+  }
+  if (out.seal) {
+    const res = applySeal(level, out.seal.exitId);
+    if (res) {
+      gfx.sealExit(level, out.seal.exitId, reducedQuery.matches);
+      shakeUntil = now + SLAM_MS + 450;
+      if (!hasWayForward(level, toCell(player.x, player.z))) forceFork = true; // never expected: placement and firing check it
+      drawMap(true);
+    }
+  }
+  if (out.wake) {
+    const b = out.events.find((e) => e.kind === 'decoy_up');
+    const room = level.boobies.find((x) => x.id === b?.id)?.blockId ?? blockAt(level, ...toCell(player.x, player.z));
+    const enemy = enemies.spawn(out.wake.type, spawnCell(level, room, player.x, player.z), now);
+    if (enemy) run.spawnedThisLevel++;
+  }
+}
+
+// Lucifer's taunt lands with the trap: it jumps the 6 s gap and talks over a
+// look's question. One time in three GOD gloats on the red line a beat later.
+function taunt(e) {
+  const key = quipKeyFor(e);
+  if (!key || !playing) return;
+  const now = performance.now();
+  const line = quipper.say(key, now, { force: true });
+  if (line) { setText('lucifer', line, QUIP_MS + 1500); tauntUntil = now + 3000; }
+  quietUntil = Math.max(quietUntil, now + 3000); // the punchline isn't talked over
+  const gloats = GOD_GLOATS[e.kind];
+  if (gloats && Math.random() < 1 / 3) later(() => setText('intent', gloats[Math.floor(Math.random() * gloats.length)], 4500), 1300);
+}
+
+// Through the hatch: the view drops into the shaft and goes dark, then you
+// wake on the door cell. Reduced motion: you simply wake there.
+function startFall(cell, now, spared) {
+  const level = run.level;
+  keys.clear();
+  fling = null;
+  const b = level.boobies.find((x) => x.type === 'trapdoor' && x.state.firedAt === now);
+  const hx = b ? b.cell[0] * CELL : player.x;
+  const hz = b ? b.cell[1] * CELL : player.z;
+  falling = { at: now, x: player.x, z: player.z, hx, hz, cell, spared };
+  if (reducedQuery.matches) { endFall(); return; }
+  uiAfter('fall-dark', 260, () => $('fx-look').classList.add('on'));
+}
+function tickFall(now) {
+  const f = falling;
+  const t = (now - f.at) / tuning.fallMs;
+  if (t >= 1) { endFall(); return; }
+  const pull = Math.min(1, t * 2.5); // slide to the middle of the hole as you go
+  camera.position.set(f.x + (f.hx - f.x) * pull * 0.6, 1.7 - 4.2 * t * t, f.z + (f.hz - f.z) * pull * 0.6);
+  camera.rotation.set(player.pitch + 0.55 * t, player.yaw, 0.12 * Math.sin(t * 3));
+}
+function endFall() {
+  const f = falling;
+  falling = null;
+  const level = run.level;
+  player.x = f.cell[0] * CELL;
+  player.z = f.cell[1] * CELL;
+  Object.assign(motion, createMotion());
+  level.hazardMem = undefined;
+  level.boobyMem = undefined;
+  camera.position.set(player.x, 1.7, player.z);
+  camera.rotation.set(player.pitch, player.yaw, 0);
+  uiTimers.delete('fall-dark');
+  uiAfter('fall-dark', 180, () => $('fx-look').classList.remove('on'));
+  if (!f.spared) toast('THE FLOOR OPENED. YOU WAKE BY THE DOOR.', true, 2000);
+}
+
+// A spring's throw: the rest of its 2.5 m each frame of the hop, through the
+// same wall-safe slices as a saw's knockback.
+function tickFling(dt) {
+  const level = run.level;
+  const step = Math.min(fling.left, dt / FLING_S);
+  fling.left -= step;
+  pushPlayer(level, fling.x * step, fling.z * step);
+  if (fling.left <= 1e-6) fling = null;
+  level.hazardMem = { x: player.x, z: player.z, known: true };
+  if (level.boobyMem) Object.assign(level.boobyMem, { x: player.x, z: player.z });
+}
+function pushPlayer(level, px, pz) {
+  const len = Math.hypot(px, pz);
+  if (!(len > 0)) return;
+  const n = Math.ceil(len / PUSH_SLICE);
+  for (let k = 0; k < n; k++) {
+    if (canWalk(level, player.x, player.z, player.x + px / n, player.z)) player.x += px / n;
+    if (canWalk(level, player.x, player.z, player.x, player.z + pz / n)) player.z += pz / n;
   }
 }
 
@@ -868,6 +1059,8 @@ function drawLevelInto(svg, level, now, withLive) {
     }
   }
   if (level.wayUp && !skip.has(level.wayUp.block)) svg.append(svgEl('rect', { x: level.wayUp.i - 0.35, y: level.wayUp.j - 0.35, width: 0.7, height: 0.7, class: 'm-up' }));
+  // An unfired decoy is a way up as far as the map knows (the map never gives a trap away).
+  if (withLive) for (const b of level.boobies ?? []) if (b.type === 'decoy_up' && !b.state.fired && !skip.has(b.blockId)) svg.append(svgEl('rect', { x: b.cell[0] - 0.35, y: b.cell[1] - 0.35, width: 0.7, height: 0.7, class: 'm-up' }));
   if (withLive) {
     const enemyLayer = svgEl('g', { id: 'm-enemies' });
     svg.append(enemyLayer);
@@ -1063,6 +1256,7 @@ function frame(now) {
   }
   gfx.update(now, player, reduced);
   hazardArt.update(now, run.level);
+  boobyArt.update(now, run.level, run.boobySeen);
   updateMap(now);
   sampleFrame(now, dtMs);
   gfx.render();
@@ -1080,7 +1274,7 @@ window.__godseye = {
   look: () => look(performance.now(), 'debug'),
   lookNow: () => (looking ? false : (look(performance.now(), 'debug'), true)),
   // Stand at the centre of a cell.
-  goto(i, j) { player.x = i * CELL; player.z = j * CELL; run.level.hazardMem = undefined; },
+  goto(i, j) { player.x = i * CELL; player.z = j * CELL; run.level.hazardMem = undefined; run.level.boobyMem = undefined; },
   // The cell `depth` cells into a road of the open fork (2 commits to it).
   roadCell(routeId, depth = 2) {
     const r = run.level.openFork?.routes.find((x) => x.id === routeId);
@@ -1113,6 +1307,15 @@ window.__godseye = {
   // Put a trap in road A's corridor: the open fork's, or a new forced
   // single road (corridor 5 if it fits) from the player's room.
   placeTrap: (type, twist = false, lvl = 1) => placeTrapDebug(type, twist, lvl),
+  // Hide a booby trap (BOOBY_TYPES) in road A of the open fork, or a new forced
+  // road from the player's room; a decoy gets a way up to imitate if none exists.
+  placeBooby: (type) => placeBoobyDebug(type),
+  // Stand next to the last placed booby trap (or the one with this id), facing it:
+  // walk forward (W) to spring it.
+  gotoBooby: (id) => gotoBoobyDebug(id),
+  get boobies() { return run.level.boobies; },
+  tuning, // e.g. tuning.fallMs = 6000 to watch a trapdoor's fall frame by frame
+  boobyArt,
   // Stand one cell before the last placed trap (or the trap with this id), facing it.
   gotoTrap(id) {
     const hs = run.level.hazards ?? [];
@@ -1128,7 +1331,9 @@ window.__godseye = {
   },
 };
 
-function placeTrapDebug(type, twist, lvl) {
+// A road to put a debug trap in: road A of the open fork, or a new forced
+// single road (corridor 5 if it fits) from the player's room.
+function debugFork() {
   const level = run.level;
   const now = performance.now();
   let fork = level.openFork;
@@ -1148,6 +1353,13 @@ function placeTrapDebug(type, twist, lvl) {
     onForkBuilt(fork, null, false, now, [], 'DEBUG');
     drawMap(true);
   }
+  return fork;
+}
+
+function placeTrapDebug(type, twist, lvl) {
+  const level = run.level;
+  const fork = debugFork();
+  if (!fork) return null;
   const route = fork.routes[0];
   const corridor = blockById(route.corridorId);
   removeTrapsIn([route.corridorId]);
@@ -1158,4 +1370,51 @@ function placeTrapDebug(type, twist, lvl) {
   hazardArt.add(h, theme);
   const k = (c) => Math.abs(c[0] - h.entry[0]) + Math.abs(c[1] - h.entry[1]);
   return { id: h.id, type: h.type, variant: h.variant, lvl: h.lvl, dir: h.dir, entry: h.entry, cells: h.cells, ks: h.cells.map(k), corridor: corridor.id, length: corridor.length, road: route.id };
+}
+
+function placeBoobyDebug(type) {
+  const level = run.level;
+  if (!BOOBY_TYPES.includes(type)) { console.warn(`placeBooby: one of ${BOOBY_TYPES.join(', ')}`); return null; }
+  const fork = debugFork();
+  if (!fork) return null;
+  const route = fork.routes[0];
+  if (type === 'decoy_up' && !level.wayUp) {
+    // Something to imitate: a way up in a corner of the room the road leaves from.
+    const base = blockById(fork.baseBlock);
+    level.wayUp = { block: base.id, i: base.i0 + base.w - 1, j: base.j0 + base.h - 1 };
+    syncWayUp();
+  }
+  const tries = type === 'decoy_up' ? [route.roomId] : [route.corridorId, route.roomId];
+  for (const where of tries) {
+    const b = placeBooby(level, { type, where, ignoreCap: true }, Math.random, theme);
+    if (!b) continue;
+    boobyArt.add(b, run.boobySeen);
+    drawMap(true);
+    return { id: b.id, type: b.type, cell: b.cell, block: b.blockId, dir: b.dir, exitId: b.exitId ?? null, road: route.id };
+  }
+  console.warn(`placeBooby: no place for ${type} on road ${route.id}`);
+  return null;
+}
+
+function gotoBoobyDebug(id) {
+  const level = run.level;
+  const list = level.boobies ?? [];
+  const b = id ? list.find((x) => x.id === id) : list[list.length - 1];
+  if (!b) return null;
+  const block = blockById(b.blockId);
+  let from;
+  if (block.kind === 'corridor') {
+    const { di, dj } = DIRS[b.dir];
+    from = [b.cell[0] - di, b.cell[1] - dj];
+  } else {
+    // Two cells off in the room if there is space, else one.
+    const inRoom = (c) => level.cells.get(`${c[0]},${c[1]}`) === b.blockId;
+    const ways = Object.values(DIRS).map(({ di, dj }) => [[b.cell[0] - di * 2, b.cell[1] - dj * 2], [b.cell[0] - di, b.cell[1] - dj]]);
+    from = ways.find(([two, one]) => inRoom(two) && inRoom(one))?.[0] ?? ways.find(([, one]) => inRoom(one))?.[1] ?? b.cell;
+  }
+  window.__godseye.goto(from[0], from[1]);
+  player.yaw = Math.atan2(-(b.cell[0] - from[0]), -(b.cell[1] - from[1]));
+  player.pitch = -0.2;
+  Object.assign(motion, createMotion());
+  return { from, cell: b.cell, type: b.type };
 }

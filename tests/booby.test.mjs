@@ -341,3 +341,15 @@ test('removed blocks take their boobies; a way up arriving beside one evicts it'
   level.wayUp = { block: room.id, i: s.cell[0] + 1, j: s.cell[1] };
   assert.deepEqual(boobiesNearWayUp(level).map((x) => x.id), [s.id]);
 });
+
+test('darts: standing still on the plate after a volley brings no second one', () => {
+  const { level, c } = setup(5);
+  const b = placeBooby(level, { type: 'darts', where: c.id }, mulberry32(5));
+  const m = createMotion();
+  const centre = toWorld(...b.cell);
+  const { di, dj } = DIRS[c.dir];
+  stepBooby(level, { x: centre.x - di * 2, z: centre.z - dj * 2 }, m, 0, 0, {});
+  let total = 0;
+  for (let now = 50; now <= 12000; now += 50) total += stepBooby(level, { x: centre.x, z: centre.z }, m, 0.05, now, {}).damage;
+  assert.equal(total, 6, 'one volley for one step onto the plate');
+});
