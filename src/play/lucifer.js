@@ -142,7 +142,7 @@ export function quipKeyFor(e) {
 
 export const CRACK_LINES = [
   'Has anyone ever asked why it watches you so closely?',
-  'The last one stood exactly there. Did you not wonder where they went?',
+  'Where do you think the last one who stood here went?',
   'Why do you suppose the way up keeps moving?',
 ];
 
