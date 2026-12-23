@@ -4,8 +4,8 @@
 // has a gold seam and a torch. hazards.js holds the rules and the clocks; this
 // only reads them, so what you see is what hits you.
 import * as THREE from 'three';
-import { CELL, DIRS } from './grid.js';
-import { fakeDoorSide, hazardSpan, hazardToWorld, sawBlades, sawTracks, spikePhase } from './hazards.js';
+import { buildRoute, CELL, createLevel, DIRS } from './grid.js';
+import { fakeDoorSide, hazardSpan, hazardToWorld, placeHazard, sawBlades, sawTracks, spikePhase, TYPES } from './hazards.js';
 import { emberGeometry, emberMaterial, emberPoints, lavaMaterial, lipGeometry, scorchTexture, tickLava } from './lava-art.js';
 
 const HALF = CELL / 2;
@@ -307,7 +307,7 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     // flooded level each tile carries its own water and the sheet over the
     // span is cut away, so a fallen tile leaves a hole in the water.
     const { floor, water } = surfaces();
-    if (water) cutWater(h.corridorId, h.cells);
+    if (water && !sampling) cutWater(h.corridorId, h.cells); // a warm-up sample's corridor isn't the level's
     const tiles = h.state.tiles.map((t, k) => {
       const m = (floor ?? mat.tile).clone();
       const g = geo.tile.clone();
@@ -463,7 +463,41 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
   // The art on these corridors, to keep an unfound road out of GOD's captures.
   const objectsIn = (blockIds) => [...entries.values()].filter((e) => blockIds.has(e.h.corridorId)).map((e) => e.group);
 
-  return { add, remove, update, clear, objectsIn, get count() { return entries.size; } };
+  // For the shader warm-up (render.js warm): every trap's art, plain and
+  // twisted, built from real hazards on a scratch corridor (lava, belts, spike
+  // plates and pins, saw blades and rims, tiles, the fake doorway), every part
+  // shown, plus the shared tile material. Never added to the level, never
+  // ticked; the caller keeps them, so their programs live as long as the page.
+  // The tile material's look follows the level's theme (style): main.js
+  // restyles it when a level starts, and render.js re-warms the kept samples
+  // for the new theme.
+  let sampling = false;
+  function samples() {
+    const out = [];
+    const level = createLevel(1);
+    const road = buildRoute(level, 'B1.N', 5, 3);
+    if (!road.ok) return out;
+    sampling = true;
+    try {
+      for (const type of TYPES) {
+        for (const twist of [false, true]) {
+          level.hazards = [];
+          const h = placeHazard(level, road.corridor, { type, twist, level: 3 }, () => 0.5);
+          if (!h) continue;
+          const group = new THREE.Group();
+          BUILD[h.type](h, group, []);
+          group.traverse((o) => { o.visible = true; });
+          out.push(group);
+        }
+      }
+    } finally {
+      sampling = false;
+    }
+    out.push(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), mat.tile));
+    return out;
+  }
+
+  return { add, remove, update, clear, objectsIn, samples, style, get count() { return entries.size; } };
 }
 
 // A doorway outline: a rectangle of half-width w and height hgt with a round top.

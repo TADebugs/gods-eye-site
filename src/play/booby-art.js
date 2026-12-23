@@ -485,19 +485,44 @@ export function createBoobyArt(scene, {
   });
 
   // For the shader warm-up (render.js warm): a decoy as it stands and one
-  // fading after it fired (its pad turns transparent then), never shown. The
-  // caller keeps them, so their programs outlive every real decoy.
+  // fading after it fired (its pad turns transparent then), never shown; one
+  // mesh per shared trap material (darts' steel and fletching, the spring's
+  // coil, the ceiling's crack and rubble, seams and slits); and the trapdoor's
+  // shaft, which is the level's wall stone drawn from inside (BackSide, vertex
+  // colours): a program of its own per theme. syncSamples() (render.js calls
+  // it before every warm-up step) keeps that one cut from the current wall,
+  // maps and all. The caller keeps them, so their programs outlive every trap.
+  const pitSample = new THREE.Mesh(geo.pit, mat.pit.clone());
+  function syncSamples() {
+    const wall = surfaces().wall;
+    if (!wall) return;
+    // As trapdoor() clones it: the same class (a copy keeps the class it has)
+    // and settings, so the same program. Replaced only when the class differs:
+    // disposing would free the programs the earlier warm-up steps compiled.
+    if (pitSample.material.type !== wall.type) {
+      pitSample.material.dispose();
+      pitSample.material = wall.clone();
+    } else pitSample.material.copy(wall);
+    pitSample.material.side = THREE.BackSide;
+    pitSample.material.vertexColors = true;
+    pitSample.material.needsUpdate = true;
+  }
   function samples() {
-    return [false, true].map((fired) => {
+    const decoys = [false, true].map((fired) => {
       const group = new THREE.Group();
       const now = performance.now();
       const b = { id: 'warm', type: 'decoy_up', cell: [0, 0], dir: 'N', state: fired ? { fired: true, firedAt: now - 1000 } : { fired: false } };
       decoy(b, group, []).tick(now, false, null);
       return group;
     });
+    const cube = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+    const shared = new THREE.Group();
+    for (const m of Object.values(mat)) shared.add(new THREE.Mesh(cube, m));
+    syncSamples();
+    return [...decoys, shared, pitSample];
   }
 
-  return { add, remove, update, clear, hiddenObjects, samples, get count() { return entries.size; } };
+  return { add, remove, update, clear, hiddenObjects, samples, syncSamples, get count() { return entries.size; } };
 }
 
 // Rough stones: low-poly solids of unit size with every corner pushed in or

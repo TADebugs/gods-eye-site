@@ -222,6 +222,7 @@ function startLevel(number) {
   quipper.load(null); // the old level's plan lines don't carry over
   ({ theme } = themeFor(number));
   gfx.applyTheme(theme); // before the blocks: ceilings, water and embers are per block
+  hazardArt.style(theme); // the trap tiles' look, now, so the re-warm applyTheme starts compiles it
   document.body.dataset.theme = theme.id;
   $('frames').hidden = true; // last level's YOUR EYES / GOD'S EYE pictures wait for the next look
   setText('intent', ''); // and so does GOD's line about the last level's roads
@@ -1740,7 +1741,8 @@ $('begin').disabled = false;
 // decoy) for every light state behind the intro, so nothing compiles when it
 // first appears (render.js warm); again for the glTF builds once they load.
 const warmUp = (samples) => gfx.warm(samples).catch((err) => console.warn('shader warm-up failed', err));
-warmUp([...enemies.samples(), ...boobyArt.samples()]);
+gfx.onWarm(() => boobyArt.syncSamples()); // the trapdoor shaft's sample follows the level's wall
+warmUp([...enemies.samples(), ...boobyArt.samples(), ...hazardArt.samples()]);
 
 // glTF characters (fox, angel); procedural meshes stand in until they load.
 loadModels()

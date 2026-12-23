@@ -1406,8 +1406,15 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
   // composer on High and Medium, GOD's capture on all three) and Low to the canvas.
   const STATES = [['high', target], ['medium', target], ['low', target], ['low', null]];
   const statesFor = (q) => STATES.filter(([s]) => s === q);
+  // Called before every warm-up step, so a kept sample that copies a live
+  // material (booby-art's trapdoor shaft: the level's wall) compiles as it is now.
+  const warmHooks = [];
+  const onWarm = (fn) => warmHooks.push(fn);
   // One state compiled with the kept samples in the scene; never throws.
   async function compileWithKept(state) {
+    for (const fn of warmHooks) {
+      try { fn(); } catch (err) { console.warn('shader warm-up hook failed', err); }
+    }
     for (const g of kept) scene.add(g);
     let ready;
     try {
@@ -1525,7 +1532,7 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
   }
 
   return {
-    render, post, setQuality, setPixelRatio, warm, accents, addGlow, envMap, applyTheme, loadThemeTextures, cutWater,
+    render, post, setQuality, setPixelRatio, warm, onWarm, accents, addGlow, envMap, applyTheme, loadThemeTextures, cutWater,
     surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; },
     renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches,
     get gpuMs() { return gpuLast; }, // the last measured GPU time of a frame (ms), or null
