@@ -92,6 +92,8 @@ header button { border: 1px solid #ffffff40; background: #101a18aa; color: #f1ea
   .pad [data-move='right'] { grid-column: 3; grid-row: 2; }
   .touch button { border: 1px solid #ffffff40; background: #0b1412cc; color: #fff; font: 18px var(--mono); pointer-events: auto; }
   .strike-btn { width: 96px; height: 96px; border-radius: 50%; font: 500 12px var(--mono) !important; letter-spacing: .12em; border-color: var(--red) !important; }
+  .actions { display: flex; align-items: flex-end; gap: 10px; pointer-events: none; }
+  .jump-btn { width: 76px; height: 76px; border-radius: 50%; font: 500 12px var(--mono) !important; letter-spacing: .12em; border-color: var(--green, #7dffb0) !important; }
   .hp { bottom: 140px; }
   .lucifer { bottom: 170px; }
   .minimap { width: 130px; }

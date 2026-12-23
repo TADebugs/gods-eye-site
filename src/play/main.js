@@ -3,6 +3,7 @@ import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, force
 import { createRenderer } from './render.js';
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
+import { createMotion, queueJump, stepMotion } from './player.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -69,6 +70,12 @@ const enemies = createEnemies(gfx.scene, {
 const KILLS_TO_CLEAR = (n) => Math.min(3 + n, 8);
 const LEVEL_TIMEOUT_MS = 180000;
 
+// Vertical motion (jump), shared with hazards. Reset in place so references stay valid.
+const motion = createMotion();
+const DIP_MS = 120;
+const DIP_M = 0.06;
+let dipStartedAt = -Infinity;
+
 function updateLevelHud() {
   const need = KILLS_TO_CLEAR(run.number);
   const done = run.level?.wayUp ? 'REACH THE GREEN LIGHT' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
@@ -88,6 +95,8 @@ function startLevel(number) {
   run.level.blocks.forEach((b) => gfx.addBlock(run.level, b, false));
   player.x = 0;
   player.z = 0;
+  Object.assign(motion, createMotion());
+  dipStartedAt = -Infinity;
   player.yaw = 0;
   player.pitch = 0;
   const now = performance.now();
@@ -310,7 +319,11 @@ function updatePlayer(dt, now) {
     if (canStand(run.level, player.x, player.z, nx, player.z)) player.x = nx;
     if (canStand(run.level, player.x, player.z, player.x, nz)) player.z = nz;
   }
-  camera.position.set(player.x, 1.7, player.z);
+  const { landed } = stepMotion(motion, dt, now, { frozen });
+  if (landed && !reducedQuery.matches) dipStartedAt = now;
+  const dipT = (now - dipStartedAt) / DIP_MS;
+  const dip = dipT >= 0 && dipT < 1 ? DIP_M * Math.sin(Math.PI * dipT) : 0;
+  camera.position.set(player.x, 1.7 + motion.y - dip, player.z);
   camera.rotation.set(player.pitch, player.yaw, 0);
 
   // Lingering at an unbuilt exit makes GOD look sooner.
@@ -479,7 +492,8 @@ function showRecap() {
 const keyMap = { w: 'forward', arrowup: 'forward', s: 'backward', arrowdown: 'backward', a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', q: 'turn-left', e: 'turn-right' };
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  if (k === ' ' && playing) { e.preventDefault(); strike(); return; }
+  if (k === ' ' && playing) { e.preventDefault(); if (!e.repeat) queueJump(motion, performance.now()); return; }
+  if (k === 'f' && playing) { if (!e.repeat) strike(); return; }
   if (k === 'm') { document.querySelector('.minimap').classList.toggle('big'); return; }
   const move = keyMap[k];
   if (move && playing) { e.preventDefault(); keys.add(move); }
@@ -506,6 +520,7 @@ document.querySelectorAll('[data-move]').forEach((btn) => {
   for (const t of ['pointerup', 'pointerleave', 'pointercancel']) btn.addEventListener(t, () => keys.delete(btn.dataset.move));
 });
 $('strike-btn').addEventListener('pointerdown', (e) => { e.preventDefault(); strike(); });
+$('jump-btn').addEventListener('pointerdown', (e) => { e.preventDefault(); if (playing) queueJump(motion, performance.now()); });
 
 $('begin').addEventListener('click', () => {
   $('intro').classList.add('gone');
@@ -553,4 +568,4 @@ requestAnimationFrame(frame);
 $('begin').disabled = false;
 
 // Debug hook for automated checks.
-window.__godseye = { run, player, enemies, look: () => look(performance.now(), 'debug') };
+window.__godseye = { run, player, motion, enemies, look: () => look(performance.now(), 'debug') };
