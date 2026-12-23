@@ -3,9 +3,14 @@
 import * as THREE from 'three';
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
+// ?v= is a hash of the file's bytes (vite.config.js defines __MODEL_V__ at
+// build): the 7-day cache never keeps an old model against new code.
+/* global __MODEL_V__ */
+const MODEL_V = typeof __MODEL_V__ === 'object' && __MODEL_V__ ? __MODEL_V__ : {};
+const versioned = (name, url) => (MODEL_V[name] ? `${url}?v=${MODEL_V[name]}` : url);
 const FILES = {
-  fox: '/assets/models/fox.glb', // Khronos Fox: model CC0 (PixelMannen), rig/animation CC-BY 4.0 (tomkranis)
-  angel: '/assets/models/angel.glb', // built in Blender for this site (tools/build_angel.py)
+  fox: versioned('fox', '/assets/models/fox.glb'), // Khronos Fox: model CC0 (PixelMannen), rig/animation CC-BY 4.0 (tomkranis)
+  angel: versioned('angel', '/assets/models/angel.glb'), // built in Blender for this site (tools/build_angel.py)
 };
 
 export async function loadModels(files = FILES) {

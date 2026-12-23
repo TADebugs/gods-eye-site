@@ -1,5 +1,20 @@
 import { defineConfig, loadEnv } from 'vite';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+
+// The glTF characters are served from public/ under a 7-day cache (vercel.json),
+// so their URLs carry a hash of their bytes (models.js): a changed model is a
+// new URL, an unchanged one stays cached.
+function modelVersions() {
+  const out = {};
+  for (const name of ['angel', 'fox']) {
+    try {
+      out[name] = createHash('sha256').update(readFileSync(resolve(import.meta.dirname, `public/assets/models/${name}.glb`))).digest('hex').slice(0, 10);
+    } catch { /* missing: the loader falls back to the procedural mesh */ }
+  }
+  return out;
+}
 
 // In dev, serve /api/god from api/god.ts so the page talks to the same handler Vercel runs.
 function devApi() {
@@ -24,6 +39,7 @@ export default defineConfig(({ mode }) => {
   Object.assign(process.env, loadEnv(mode, process.cwd(), ''));
   return {
     plugins: [devApi()],
+    define: { __MODEL_V__: JSON.stringify(modelVersions()) },
     build: {
       rollupOptions: {
         input: { index: resolve(import.meta.dirname, 'index.html'), play: resolve(import.meta.dirname, 'play.html') },
