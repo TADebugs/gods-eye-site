@@ -119,6 +119,8 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
       hidePoints();
       scene.traverse((o) => {
         const m = o.material;
+        // Skinned characters (the fox) render black through the AO normal pass, so they sit it out.
+        if (o.isSkinnedMesh && o.visible) { o.visible = false; gtao._visibilityCache.push(o); return; }
         if (!o.isMesh || !o.visible || !m || Array.isArray(m) || !m.transparent || m.depthWrite) return;
         o.visible = false;
         gtao._visibilityCache.push(o); // _restoreVisibility shows them again

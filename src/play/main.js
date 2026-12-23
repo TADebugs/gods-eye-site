@@ -5,6 +5,7 @@ import {
   applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, roadSide, scheduleForLevel, sealByGod, unfoundBlocks,
 } from './forks.js';
 import { createEnemies } from './enemies.js';
+import { loadModels, whiten } from './models.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
@@ -1070,6 +1071,8 @@ requestAnimationFrame(frame);
 $('begin').disabled = false;
 
 // Debug hook for automated checks.
+loadModels().then((m) => { if (m.fox) whiten(m.fox); enemies.setModels(m); });
+
 window.__godseye = {
   run, player, motion, enemies,
   get level() { return run.level; },
@@ -1089,6 +1092,8 @@ window.__godseye = {
   // Make the open fork 25 s old so GOD seals one road on the next frame.
   hurryHesitation() { if (run.level.openFork) run.level.openFork.openedAt -= HESITATION_MS; },
   // Meet the kill quota with no enemies left, so the next look must place the way up.
+  // Debug: a fox three cells from the player.
+  spawnFox() { const c = toCell(player.x, player.z); return enemies.spawn('fox', [c[0] + 2, c[1]], performance.now()); },
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
   hazardArt,

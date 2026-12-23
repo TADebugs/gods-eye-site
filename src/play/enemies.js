@@ -2,6 +2,7 @@
 // (WhiteAngelAI.cs, RedAngelAI.cs, FoxAI.cs); damage values follow
 // Tanmay's design (white 2 HP, red 5 HP, fox drop heals to full).
 import * as THREE from 'three';
+import { cloneModel, fitModel } from './models.js';
 import { CELL, blockAt, canStand, lineOfSight, nextStep, toCell, toWorld } from './grid.js';
 
 export const RULES = {
@@ -147,6 +148,28 @@ function foxMesh() {
   return g;
 }
 
+// The Khronos fox, ~0.6 m tall; one mixer per fox, cloned with its skeleton.
+function foxModel(model) {
+  const { root, mixer, actions } = cloneModel(model);
+  const g = new THREE.Group();
+  g.add(fitModel(root, 0.6));
+  const glow = new THREE.PointLight(0xbfe8ff, 1.2, 4, 2);
+  glow.position.y = 1.2;
+  g.add(glow);
+  g.userData.anim = { mixer, actions, current: null };
+  playFox(g, 'Survey');
+  return g;
+}
+
+function playFox(mesh, name) {
+  const a = mesh.userData.anim;
+  if (!a || a.current === name || !a.actions[name]) return;
+  const next = a.actions[name];
+  next.reset().fadeIn(0.2).play();
+  a.actions[a.current]?.fadeOut(0.2);
+  a.current = name;
+}
+
 function healthMesh() {
   const g = new THREE.Group();
   const m = new THREE.MeshStandardMaterial({ color: 0x7dff9c, emissive: 0x2fbf5a, emissiveIntensity: 0.9 });
@@ -160,6 +183,7 @@ function healthMesh() {
 const SHUDDER_MS = 300;
 
 export function createEnemies(scene, hooks) {
+  let models = {}; // loaded glTF characters (models.js); procedural meshes until ready
   const list = [];
   const pickups = [];
   const raycaster = new THREE.Raycaster();
@@ -174,7 +198,9 @@ export function createEnemies(scene, hooks) {
   function spawn(type, cell, now, { waitIn = null } = {}) {
     if (!cell || count(type) >= RULES[type].max) return null;
     const { x, z } = toWorld(cell[0], cell[1]);
-    const mesh = type === 'fox' ? foxMesh() : angelMesh(type === 'red');
+    let mesh = null;
+    if (type === 'fox' && models.fox) mesh = foxModel(models.fox);
+    mesh ||= type === 'fox' ? foxMesh() : angelMesh(type === 'red');
     mesh.position.set(x, 0, z);
     mesh.scale.setScalar(0.01);
     scene.add(mesh);
@@ -190,7 +216,11 @@ export function createEnemies(scene, hooks) {
   function remove(enemy) {
     enemy.alive = false;
     scene.remove(enemy.mesh);
+    const anim = enemy.mesh.userData.anim;
+    if (anim) { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(anim.mixer.getRoot()); }
     enemy.mesh.traverse((o) => {
+      if (o.isSkinnedMesh) o.skeleton.dispose();
+      if (o.userData.shared) return; // owned by the loaded model, reused by the next clone
       if (o.geometry && o.geometry !== FEATHER) o.geometry.dispose();
       if (o.material) o.material.dispose();
     });
@@ -260,6 +290,8 @@ export function createEnemies(scene, hooks) {
       const grow = Math.min(1, (now - enemy.born) / 600);
       enemy.mesh.scale.setScalar(Math.max(0.01, grow));
       const dist = Math.hypot(player.x - enemy.x, player.z - enemy.z);
+      const anim = enemy.mesh.userData.anim;
+      if (anim) { anim.mixer.update(dt); if (enemy.waitIn || now < enemy.shudderUntil) playFox(enemy.mesh, 'Survey'); }
 
       if (enemy.waitIn) {
         if (blockAt(level, ...toCell(player.x, player.z)) !== enemy.waitIn) continue;
@@ -292,7 +324,9 @@ export function createEnemies(scene, hooks) {
             if (d > bestD) { bestD = d; best = w; }
           }
           if (best) step(enemy, level, best.x, best.z, r.speed, dt);
-        }
+          // Close in and it bolts; a distant player only makes it walk off.
+          playFox(enemy.mesh, dist < r.flee * 0.6 ? 'Run' : 'Walk');
+        } else playFox(enemy.mesh, 'Survey');
       } else {
         // The freeze holds only the player; the red angel walks in and strikes.
         // GOD's angels always know where you are: they hunt along the
@@ -360,6 +394,7 @@ export function createEnemies(scene, hooks) {
 
   return {
     spawn, update, strike, clear, removeInBlocks,
+    setModels(m) { models = m || {}; },
     get list() { return list; },
     counts: () => ({ white: count('white'), red: count('red'), fox: count('fox') }),
     frozen: (now) => now < freezeUntil,

@@ -19,5 +19,6 @@
 - **Kenney, Modular Dungeon Kit 2.0**, CC0. Kept in `public/assets/cc0/kenney/` for the planned stairs and multi-floor stage; not loaded by the current build. License: `public/assets/cc0/kenney/License.txt`.
   https://kenney.nl/assets/modular-dungeon-kit
 - **The Observer** (`public/assets/observer.glb`, the eye on the landing page) was modelled for this site in Blender from `tools/build_observer.py`.
-- **Angels, fox and health pickup** are procedural three.js meshes written for this site (`src/play/enemies.js`). The original Unity prefabs are lost; the designs follow the author's description of them.
+- **Fox** (`public/assets/models/fox.glb`, Khronos glTF-Sample-Assets, Models/Fox): model by PixelMannen, CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/); rigging and animation by tomkranis, CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/); glTF conversion by @AsoboStudio and @scurest, CC-BY 4.0. Tinted white in code. https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox
+- **Angels and health pickup** are procedural three.js meshes written for this site (`src/play/enemies.js`). The original Unity prefabs are lost; the designs follow the author's description of them.
 - **Game design, personas and enemy rules** come from the God's Eye Unity project by Tanmay Desai: https://github.com/TADebugs/Gods_Eye
