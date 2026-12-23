@@ -101,3 +101,68 @@ test('meeting the red angel\'s eyes freezes the player, while the red angel keep
   assert.ok(damageWhileFrozen >= 5, `red angel dealt ${damageWhileFrozen} damage during the freeze`);
   assert.ok(Math.hypot(red.x, red.z) < 2, 'red angel did not close in during the freeze');
 });
+
+// Waiting enemies: statues until the player enters their room.
+function waitRig(hooksExtra = {}) {
+  const level = sample();
+  const scene = new THREE.Scene();
+  const stats = { damage: 0, wakes: 0, kills: 0 };
+  const en = createEnemies(scene, { onDamage: (d) => (stats.damage += d), onKill: () => stats.kills++, onSummon() {}, onHeal() {}, onFreeze() {}, onWake: () => stats.wakes++, ...hooksExtra });
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(15, 1.7, 0);
+  camera.rotation.set(0, Math.PI, 0);
+  camera.updateMatrixWorld();
+  let now = 0;
+  const run = (player, seconds, reduced = true) => {
+    for (let f = 0; f < seconds * 60; f++) { now += 1000 / 60; en.update(1 / 60, now, level, player, camera, reduced); }
+  };
+  return { level, en, stats, run };
+}
+
+test('a waiting white angel stays put and harmless while the player is outside its room', () => {
+  const { en, stats, run } = waitRig();
+  const a = en.spawn('white', [6, 0], 0, { waitIn: 'B3' });
+  run({ x: 15, z: 0, hp: 100 }, 5);
+  assert.equal(stats.damage, 0);
+  assert.equal(stats.wakes, 0);
+  assert.ok(Math.hypot(a.x - 18, a.z) < 0.01, 'waiting angel moved');
+});
+
+test('a waiting angel wakes when the player enters its room, then attacks', () => {
+  const { en, stats, run } = waitRig();
+  const a = en.spawn('white', [6, 0], 0, { waitIn: 'B3' });
+  run({ x: 15, z: 0, hp: 100 }, 1);
+  assert.equal(stats.wakes, 0);
+  run({ x: 17, z: 0, hp: 100 }, 3);
+  assert.equal(stats.wakes, 1, 'onWake should fire exactly once');
+  assert.ok(stats.damage >= 2, `no damage after waking: ${stats.damage}`);
+  assert.ok(a.alive);
+});
+
+test('a waiting fox does not start its summon clock until it wakes', () => {
+  const { en, stats, run } = waitRig({ onSummon: () => { stats.summoned = true; } });
+  const fox = en.spawn('fox', [6, 0], 0, { waitIn: 'B3' });
+  run({ x: 0, z: 0, hp: 100 }, 70); // past summonAfter (60 s), player far away
+  assert.ok(fox.alive && !stats.summoned, 'waiting fox was summoned/removed');
+  run({ x: 18, z: 3, hp: 100 }, 1); // enter the room (fox flees, still not summoned yet)
+  assert.equal(stats.wakes, 1);
+  assert.ok(fox.alive && !stats.summoned, 'fox summoned right after waking');
+});
+
+test('removeInBlocks removes waiting enemies in those blocks without onKill', () => {
+  const { level, en, stats } = waitRig();
+  en.spawn('fox', [6, 0], 0, { waitIn: 'B3' });
+  en.spawn('white', [1, 0], 0);
+  assert.equal(en.removeInBlocks(level, ['B1']), 1);
+  assert.deepEqual(en.counts(), { white: 0, red: 0, fox: 1 });
+  assert.equal(en.removeInBlocks(level, ['B3']), 1);
+  assert.deepEqual(en.counts(), { white: 0, red: 0, fox: 0 });
+  assert.equal(stats.kills, 0);
+});
+
+test('waiting enemies count toward counts()', () => {
+  const { en } = waitRig();
+  en.spawn('white', [6, 0], 0, { waitIn: 'B3' });
+  en.spawn('fox', [7, 0], 0, { waitIn: 'B3' });
+  assert.deepEqual(en.counts(), { white: 1, red: 0, fox: 1 });
+});

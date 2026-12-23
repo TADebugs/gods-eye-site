@@ -2,7 +2,7 @@
 // (WhiteAngelAI.cs, RedAngelAI.cs, FoxAI.cs); damage values follow
 // Tanmay's design (white 2 HP, red 5 HP, fox drop heals to full).
 import * as THREE from 'three';
-import { CELL, canStand, lineOfSight, nextStep, toCell, toWorld } from './grid.js';
+import { CELL, blockAt, canStand, lineOfSight, nextStep, toCell, toWorld } from './grid.js';
 
 export const RULES = {
   white: { speed: 3, reach: 1.7, damage: 2, cooldown: 1.5, max: 3 },
@@ -157,6 +157,8 @@ function healthMesh() {
   return g;
 }
 
+const SHUDDER_MS = 300;
+
 export function createEnemies(scene, hooks) {
   const list = [];
   const pickups = [];
@@ -167,14 +169,16 @@ export function createEnemies(scene, hooks) {
 
   function count(type) { return list.filter((e) => e.type === type).length; }
 
-  function spawn(type, cell, now) {
+  // waitIn: a room block id. The enemy stands as a statue until the player's
+  // cell is inside that room.
+  function spawn(type, cell, now, { waitIn = null } = {}) {
     if (!cell || count(type) >= RULES[type].max) return null;
     const { x, z } = toWorld(cell[0], cell[1]);
     const mesh = type === 'fox' ? foxMesh() : angelMesh(type === 'red');
     mesh.position.set(x, 0, z);
     mesh.scale.setScalar(0.01);
     scene.add(mesh);
-    const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true };
+    const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0 };
     mesh.traverse((o) => (o.userData.enemy = enemy));
     list.push(enemy);
     return enemy;
@@ -241,8 +245,21 @@ export function createEnemies(scene, hooks) {
       enemy.mesh.scale.setScalar(Math.max(0.01, grow));
       const dist = Math.hypot(player.x - enemy.x, player.z - enemy.z);
 
+      if (enemy.waitIn) {
+        if (blockAt(level, ...toCell(player.x, player.z)) !== enemy.waitIn) continue;
+        enemy.waitIn = null;
+        enemy.wokeAt = now;
+        enemy.shudderUntil = now + SHUDDER_MS;
+        hooks.onWake?.(enemy);
+      }
+      if (now < enemy.shudderUntil) {
+        if (!reduced) enemy.mesh.rotation.z = Math.sin(now * 0.12) * 0.08;
+        continue;
+      }
+      enemy.mesh.rotation.z = 0;
+
       if (enemy.type === 'fox') {
-        if (now - enemy.born > r.summonAfter * 1000) {
+        if (now - enemy.wokeAt > r.summonAfter * 1000) {
           hooks.onSummon(enemy);
           remove(enemy);
           continue;
@@ -308,6 +325,16 @@ export function createEnemies(scene, hooks) {
     return enemy;
   }
 
+  // Enemies standing in any of these blocks leave without dying (a sealed road).
+  function removeInBlocks(level, blockIds) {
+    const ids = new Set(blockIds);
+    let n = 0;
+    for (const e of [...list]) {
+      if (ids.has(blockAt(level, ...toCell(e.x, e.z)))) { remove(e); n++; }
+    }
+    return n;
+  }
+
   function clear() {
     for (const e of [...list]) remove(e);
     for (const p of pickups) scene.remove(p.mesh);
@@ -316,7 +343,7 @@ export function createEnemies(scene, hooks) {
   }
 
   return {
-    spawn, update, strike, clear,
+    spawn, update, strike, clear, removeInBlocks,
     get list() { return list; },
     counts: () => ({ white: count('white'), red: count('red'), fox: count('fox') }),
     frozen: (now) => now < freezeUntil,
