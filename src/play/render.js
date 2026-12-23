@@ -23,7 +23,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   renderer.setClearColor(0x040807);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.55;
+  renderer.toneMappingExposure = 1.6;
 
   // A soft room reflection for polished metal (traps opt in; scene.environment stays empty).
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -32,7 +32,9 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x060c0a, 0.06);
-  scene.add(new THREE.HemisphereLight(0x9cb5a6, 0x1d1813, 1.35));
+  // A dim fill (cool from above, warm bounce from the floor) so stone, corners and
+  // wall bases read between torches: mid-tones for AO and grading to shape.
+  scene.add(new THREE.HemisphereLight(0x9cb5a6, 0x2a2018, 2.6));
 
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 80);
   camera.rotation.order = 'YXZ';
@@ -47,15 +49,30 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
 
   const mat = {
     floor: new THREE.MeshStandardMaterial({ map: stone, color: 0x998d77, roughness: 1 }),
-    wall: new THREE.MeshStandardMaterial({ map: stone, color: 0x5a645b, roughness: 0.98 }),
+    wall: new THREE.MeshStandardMaterial({ map: stone, color: 0x7a8278, roughness: 0.98 }),
     ceiling: new THREE.MeshStandardMaterial({ color: 0x141a17, roughness: 1 }),
-    // Seams and flames are brighter than white so bloom picks them up.
-    seam: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc36e).multiplyScalar(2) }),
+    seam: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
     sealed: new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.9, emissive: 0x3a0804, emissiveIntensity: 0.6 }),
-    flame: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa04c).multiplyScalar(1.9) }),
+    flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
     step: new THREE.MeshBasicMaterial({ color: 0x19c95a }),
     beam: new THREE.MeshBasicMaterial({ color: 0x3dff7d, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
   };
+
+  // Seams and flames go brighter than white only while post-processing is on,
+  // so bloom picks them up; on low and in GOD's capture they stay gold/orange
+  // (tone mapping would turn a boosted colour near-white, and the capture clips).
+  const glows = [];
+  let glowOn = false;
+  function setGlow(on) {
+    glowOn = on;
+    for (const g of glows) g.material.color.copy(g.base).multiplyScalar(on ? g.boost : 1);
+  }
+  function addGlow(material, boost) {
+    glows.push({ material, base: material.color.clone(), boost });
+    setGlow(glowOn);
+  }
+  addGlow(mat.seam, 1.6);
+  addGlow(mat.flame, 1.9);
 
   const world = new THREE.Group();
   scene.add(world);
@@ -65,7 +82,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // torch still has a visible flame.
   const torchSpots = [];
   const pool = Array.from({ length: 7 }, () => {
-    const light = new THREE.PointLight(TORCH_COLOR, 0, 11, 2);
+    const light = new THREE.PointLight(TORCH_COLOR, 0, 15, 1.6); // a longer, softer reach than physical
     scene.add(light);
     return light;
   });
@@ -431,10 +448,13 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     if (wayUpMesh && blocks.has(wayUpMesh.userData.block)) hidden.push(wayUpMesh);
     const was = hidden.map((o) => o.visible);
     hidden.forEach((o) => (o.visible = false));
+    const glowWas = glowOn;
+    setGlow(false);
     try {
       return snapBoth(player);
     } finally {
       hidden.forEach((o, k) => (o.visible = was[k]));
+      setGlow(glowWas);
     }
   }
 
@@ -465,7 +485,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // The player's view, through post-processing at the current quality.
   const post = createPost(renderer, scene, camera, { reduced });
 
-  return { render: post.render, post, envMap, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  function setQuality(q) {
+    post.setQuality(q);
+    setGlow(post.quality !== 'low');
+  }
+
+  return { render: post.render, post, setQuality, addGlow, envMap, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 function disposeGroup(group) {

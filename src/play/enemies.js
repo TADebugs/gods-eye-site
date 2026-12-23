@@ -39,7 +39,7 @@ function robeGeometry() {
 
 function angelMesh(red) {
   const g = new THREE.Group();
-  const robeMat = new THREE.MeshStandardMaterial({ color: red ? 0x7a0a12 : 0xb9b8b2, emissive: red ? 0x220003 : 0x101112, roughness: 0.92 });
+  const robeMat = new THREE.MeshStandardMaterial({ color: red ? 0x7a0a12 : 0xa6a49d, emissive: red ? 0x220003 : 0x101112, roughness: 0.92 });
   const shadow = new THREE.MeshBasicMaterial({ color: 0x020202 });
   const robe = new THREE.Mesh(robeGeometry(), robeMat);
   const hoodMat = robeMat.clone();
@@ -70,7 +70,7 @@ function angelMesh(red) {
   }
 
   // Wings: a fan of long feathers on each side.
-  const featherMat = new THREE.MeshStandardMaterial({ color: red ? 0x3d070b : 0xa9a8a2, emissive: red ? 0x120002 : 0x0a0a0b, side: THREE.DoubleSide, roughness: 0.95, transparent: true, opacity: 0.92 });
+  const featherMat = new THREE.MeshStandardMaterial({ color: red ? 0x3d070b : 0x9b9a94, emissive: red ? 0x120002 : 0x0a0a0b, side: THREE.DoubleSide, roughness: 0.95, transparent: true, opacity: 0.92 });
   const wings = [];
   for (const side of [-1, 1]) {
     const wing = new THREE.Group();

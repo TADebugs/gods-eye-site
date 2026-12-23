@@ -13,11 +13,14 @@ const NOISE = /* glsl */ `
   varying vec3 vLavaW;
   varying vec2 vLavaFlow;
   float lh(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-  vec2 lh2(vec2 p) { float n = lh(p); return vec2(n, lh(p + n * 17.0 + 3.1)); }
+  // Lattice hash on a wrapped cell id: the noise tiles every 289 cells, and the
+  // hash input stays small however far the flow has scrolled (no blockiness).
+  float lhw(vec2 i) { return lh(mod(i, 289.0)); }
+  vec2 lh2(vec2 p) { p = mod(p, 289.0); float n = lh(p); return vec2(n, lh(p + n * 17.0 + 3.1)); }
   float lnoise(vec2 p) {
     vec2 i = floor(p), f = fract(p);
     vec2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(lh(i), lh(i + vec2(1.0, 0.0)), u.x), mix(lh(i + vec2(0.0, 1.0)), lh(i + vec2(1.0, 1.0)), u.x), u.y);
+    return mix(mix(lhw(i), lhw(i + vec2(1.0, 0.0)), u.x), mix(lhw(i + vec2(0.0, 1.0)), lhw(i + vec2(1.0, 1.0)), u.x), u.y);
   }
   float lfbm(vec2 p) {
     float a = 0.5, s = 0.0;
@@ -94,7 +97,7 @@ function onBeforeCompile(shader) {
       float lHot = lf.x * uHeat;
       // Cooled: only the seams keep a dull red; pools have skinned over.
       float lCold = (1.0 - smoothstep(0.0, 0.12, lf.y)) * (1.0 - lf.w) * (1.0 - uHeat);
-      vec3 crustHot = mix(vec3(0.008, 0.006, 0.005), vec3(0.03, 0.02, 0.016), lf.z * lf.z);
+      vec3 crustHot = mix(vec3(0.004, 0.003, 0.003), vec3(0.016, 0.011, 0.009), lf.z * lf.z);
       vec3 crustCold = mix(vec3(0.014, 0.0135, 0.013), vec3(0.04, 0.038, 0.036), lf.z) * (1.0 - 0.5 * lf.w);
       diffuseColor.rgb = mix(crustCold, crustHot, uHeat) * (1.0 - smoothstep(0.25, 0.7, lHot));`)
     .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
@@ -140,6 +143,19 @@ export function emberGeometry(count, halfW, halfD) {
   return geo;
 }
 
+// Points for a strip's embers. Their size is set from the height of whatever
+// they are drawn into (the screen, the composer's target or GOD's 288 px
+// capture), so they keep their proportions in every picture.
+const drawSize = new THREE.Vector2();
+export function emberPoints(geo, mat) {
+  const pts = new THREE.Points(geo, mat);
+  pts.onBeforeRender = (renderer) => {
+    const target = renderer.getRenderTarget();
+    mat.uniforms.uPx.value = (target ? target.height : renderer.getDrawingBufferSize(drawSize).y) / 2;
+  };
+  return pts;
+}
+
 export function emberMaterial() {
   const m = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uPx: { value: 400 } }]),
@@ -158,7 +174,8 @@ export function emberMaterial() {
         p.z += cos(uTime * 0.9 + seed.z * 1.7) * 0.14 * life;
         vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mvPosition;
-        gl_PointSize = seed.w * 0.035 * uPx * projectionMatrix[1][1] / max(0.1, -mvPosition.z) * (1.0 - life * 0.6);
+        float px = seed.w * 0.035 * uPx * projectionMatrix[1][1] / max(0.1, -mvPosition.z) * (1.0 - life * 0.6);
+        gl_PointSize = clamp(px, 1.5, uPx * 0.025); // never a blob, even right up close
         vLife = life;
         #include <fog_vertex>
       }`,
@@ -168,13 +185,24 @@ export function emberMaterial() {
       varying float vLife;
       void main() {
         float d = length(gl_PointCoord - 0.5);
-        float a = smoothstep(0.5, 0.0, d);
+        if (d >= 0.5) discard;
+        // A steep Gaussian: only the core pixel or two is hot enough to bloom,
+        // so the sprite reads as a spark, never as its square.
+        float a = exp(-d * d * 28.0);
         float fade = smoothstep(0.0, 0.08, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
-        vec3 c = mix(vec3(6.0, 2.6, 0.6), vec3(1.6, 0.18, 0.02), smoothstep(0.1, 0.8, vLife));
+        vec3 c = mix(vec3(2.6, 1.15, 0.28), vec3(1.2, 0.14, 0.02), smoothstep(0.1, 0.8, vLife));
         gl_FragColor = vec4(c * a * fade, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
-        #include <fog_fragment>
+        #ifdef USE_FOG
+          // Additive: fog dims the spark rather than painting fog colour on top.
+          #ifdef FOG_EXP2
+            float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+          #else
+            float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+          #endif
+          gl_FragColor.rgb *= 1.0 - fogFactor;
+        #endif
       }`,
     fog: true,
     transparent: true,
@@ -240,6 +268,9 @@ export function scorchTexture() {
 }
 
 // Advance the shared lava clock (seconds). Frozen under reduced motion.
+// The clock wraps every 30 min (one invisible-in-practice jump) so float time
+// and the scrolled noise coordinates never grow large enough to lose precision.
+const WRAP_S = 1800;
 export function tickLava(now, still) {
-  if (!still) uTime.value = (now - t0) / 1000;
+  if (!still) uTime.value = ((now - t0) / 1000) % WRAP_S;
 }

@@ -30,6 +30,17 @@ const PULSE = {
   freeze: { ms: 700, tint: [0.45, 0.8, 1.0], smear: 0.7 },
 };
 
+const PULSE_GAP_MS = 250;
+
+// The pulse to show after a request for `kind` at `now`: the same kind again
+// within 250 ms is ignored (lava damage ticks about 12 times a second), a
+// different kind takes over at once, an unknown kind changes nothing.
+export function nextPulse(current, kind, now) {
+  if (!PULSE[kind]) return current;
+  if (current && current.kind === kind && now - current.born < PULSE_GAP_MS) return current;
+  return { kind, born: now };
+}
+
 const GradeShader = {
   name: 'GodsEyeGrade',
   uniforms: {
@@ -94,10 +105,25 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
   const grading = { ...DEFAULT_GRADING };
 
   function build() {
-    const composer = new EffectComposer(renderer);
+    // Multisampled HDR targets: the composer's defaults have no MSAA, so edges would alias on high/medium.
+    const pr = renderer.getPixelRatio();
+    const target = new THREE.WebGLRenderTarget(size.x * pr, size.y * pr, { type: THREE.HalfFloatType, samples: 4 });
+    const composer = new EffectComposer(renderer, target);
     const render = new RenderPass(scene, camera);
     const gtao = new GTAOPass(scene, camera, size.x, size.y);
     gtao.blendIntensity = 1;
+    // Its normal/depth pass draws every visible mesh solid. Glows, beams and
+    // blur discs (transparent, no depth write) would leave dark smudges: hide them too.
+    const hidePoints = gtao._overrideVisibility.bind(gtao);
+    gtao._overrideVisibility = () => {
+      hidePoints();
+      scene.traverse((o) => {
+        const m = o.material;
+        if (!o.isMesh || !o.visible || !m || Array.isArray(m) || !m.transparent || m.depthWrite) return;
+        o.visible = false;
+        gtao._visibilityCache.push(o); // _restoreVisibility shows them again
+      });
+    };
     gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.6, thickness: 1.6, scale: 1.15, samples: 12 });
     gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
     const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.8, 0.2, 0.85);
@@ -131,7 +157,9 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
     const pr = renderer.getPixelRatio();
     chain.composer.setPixelRatio(pr);
     chain.composer.setSize(w, h);
-    // Medium: bloom from a half-resolution copy (the pass halves again inside).
+    // AO at half resolution (it is smooth; the blend upsamples it). Medium: bloom
+    // from a half-resolution copy too (the pass halves again inside).
+    chain.gtao.setSize(Math.round(w * pr / 2), Math.round(h * pr / 2));
     if (quality === 'medium') chain.bloom.setSize(Math.round(w * pr / 2), Math.round(h * pr / 2));
     chain.grade.uniforms.uRes.value.set(w * pr, h * pr);
   }
@@ -176,7 +204,7 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
     setQuality,
     setGrading,
     resize,
-    pulse(kind) { if (PULSE[kind]) pulse = { kind, born: performance.now() }; },
+    pulse(kind) { pulse = nextPulse(pulse, kind, performance.now()); },
     get quality() { return quality; },
     get passes() { return chain; }, // for debugging and tuning in the console
   };

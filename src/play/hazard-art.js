@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import { CELL, DIRS } from './grid.js';
 import { fakeDoorSide, hazardSpan, hazardToWorld, sawBlades, sawTracks, spikePhase } from './hazards.js';
-import { emberGeometry, emberMaterial, lavaMaterial, lipGeometry, scorchTexture, tickLava } from './lava-art.js';
+import { emberGeometry, emberMaterial, emberPoints, lavaMaterial, lipGeometry, scorchTexture, tickLava } from './lava-art.js';
 
 const HALF = CELL / 2;
 const TILE_DEPTH = 1.5; // matches hazards.js: two tiles per cell
@@ -16,7 +16,7 @@ const SHAKE_MS = 400;
 const DROP_MS = 300;
 const COOL_MS = 1600; // cold lava, found out, cools to rock
 const FLARE_MS = 350; // the landing cell flares up to full heat
-const LAVA_LIGHT = { y: 0.9, color: 0xff5418, base: 9, flicker: 4.5 }; // low, red, guttering
+const LAVA_LIGHT = { y: 0.9, color: 0xff5418, base: 6, flicker: 3 }; // low, red, guttering
 const torchKey = (h) => `hazard:${h.id}`;
 
 // Rotation about y that turns local -z (forward) to face a grid direction.
@@ -25,8 +25,9 @@ const flat = (geo) => geo.rotateX(-Math.PI / 2);
 
 // options: blockY(id) -> y offset of a block's meshes (they rise when built),
 // addTorch(key, x, z, opts) / removeTorches(key) to share render's light pool,
-// reduced() -> prefers-reduced-motion, envMap: a dim reflection for the metal traps.
-export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false, envMap = null } = {}) {
+// reduced() -> prefers-reduced-motion, envMap: a dim reflection for the metal traps,
+// addGlow(material, boost) to brighten a colour only while post-processing is on.
+export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false, envMap = null, addGlow = () => {} } = {}) {
   const root = new THREE.Group();
   scene.add(root);
   const entries = new Map(); // hazard id -> { h, group, owned, tick, torch, removeAt }
@@ -53,8 +54,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     tile: new THREE.MeshStandardMaterial({ color: 0x8a7f6c, roughness: 1, emissive: 0x000000 }),
     rail: new THREE.MeshStandardMaterial({ color: 0x45474a, roughness: 0.6, metalness: 0.6 }),
     recess: new THREE.MeshBasicMaterial({ color: 0x0e0805 }),
-    gold: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc36e).multiplyScalar(2) }), // brighter than white: it blooms
-    flame: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa04c).multiplyScalar(1.9) }),
+    gold: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
+    flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
     glow: new THREE.MeshBasicMaterial({ color: 0xff6a1a, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false }),
   };
   const geo = {
@@ -87,6 +88,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
   };
   let chevronTex = null; // made on first use (needs a canvas)
   mat.scorch.alphaMap = scorchTexture();
+  addGlow(mat.gold, 1.6); // the fake doorway's seam and torch bloom like the real ones
+  addGlow(mat.flame, 1.9);
   mat.plate.map = rustTexture();
 
   function chevrons() {
@@ -141,10 +144,10 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
       place(h, new THREE.Mesh(geo.lipSide, mat.lip), c, -(HALF - 0.24), 0, yaw + Math.PI / 2),
       place(h, new THREE.Mesh(geo.lipSide, mat.lip), c, HALF - 0.24, 0, yaw + Math.PI / 2),
     ];
-    const embers = place(h, new THREE.Points(geo.embers, mat.embers), c, 0, 0.03);
+    const embers = place(h, emberPoints(geo.embers, mat.embers), c, 0, 0.03);
     // The landing twist: the safe-looking cell past the strip turns to lava.
     const landing = place(h, new THREE.Mesh(geo.lavaCell, landingMat), c + CELL, 0, 0.026);
-    const landingEmbers = place(h, new THREE.Points(geo.embers, mat.embers), c + CELL, 0, 0.03);
+    const landingEmbers = place(h, emberPoints(geo.embers, mat.embers), c + CELL, 0, 0.03);
     landing.visible = landingEmbers.visible = false;
     group.add(scorch, strip, ...lips, embers, landing, landingEmbers);
     const p = hazardToWorld(h, c, 0);
@@ -402,7 +405,6 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
   function update(now, level) {
     const still = reduced();
     tickLava(now, still);
-    mat.embers.uniforms.uPx.value = innerHeight * Math.min(devicePixelRatio, 1.4) / 2;
     const live = level?.hazards ? new Set(level.hazards) : new Set();
     for (const [id, e] of [...entries]) {
       // A hazard the level no longer has goes too (unless it is waiting for a slam).

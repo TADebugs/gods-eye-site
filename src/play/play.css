@@ -16,6 +16,7 @@ button { font: inherit; }
 button:focus-visible, a:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 #view, .vignette, .fx { position: fixed; inset: 0; width: 100%; height: 100%; }
 #view { touch-action: none; cursor: grab; }
+.post-on .vignette { display: none; } /* high/medium draw their own */
 .vignette { pointer-events: none; background: radial-gradient(ellipse at 50% 48%, transparent 30%, #020505a6 100%); }
 
 .fx { pointer-events: none; opacity: 0; transition: opacity .25s; }

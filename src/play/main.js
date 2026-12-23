@@ -10,7 +10,7 @@ import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards, TRAP_SET_DEFAULT } from './hazards.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
-import { pickQuality, readQuality } from './quality.js';
+import { readQuality, stepQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -74,7 +74,7 @@ let shownWayUp = null; // the level.wayUp the green pad is drawn for
 
 // Traps: rules in hazards.js (level.hazards), their look in hazard-art.js.
 const hazardArt = createHazardArt(gfx.scene, {
-  blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches, envMap: gfx.envMap,
+  blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches, envMap: gfx.envMap, addGlow: gfx.addGlow,
 });
 let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
 
@@ -955,41 +955,47 @@ $('again').addEventListener('click', () => {
 addEventListener('resize', () => gfx.resize());
 
 // ---------- graphics quality ----------
-// A choice made in HOW TO PLAY is kept (localStorage); otherwise the game
-// samples 2 s of frame times after WAKE UP and picks (quality.js).
+// A choice made in HOW TO PLAY is kept (localStorage). Otherwise the game
+// starts on high (low on a touch-only device), samples 2 s of frame times while
+// playing and steps down one level at a time, re-sampling after each step,
+// until frames hold the display's refresh (stepQuality in quality.js).
 const QUALITY_KEY = 'godseye-quality';
 const QUALITY_SAMPLE_MS = 2000;
+const QUALITY_SETTLE_MS = 400; // skip shader compiles after a switch
 const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
-const quality = { chosen: readQuality(localStorage.getItem(QUALITY_KEY)), samples: [], sampleFrom: null, sampled: false };
+const startQuality = touchOnly ? 'low' : 'high';
+const quality = { chosen: readQuality(localStorage.getItem(QUALITY_KEY)), samples: [], sampleFrom: null, settled: false };
 function applyQuality(q) {
-  gfx.post.setQuality(q);
+  gfx.setQuality(q);
+  document.body.classList.toggle('post-on', q !== 'low'); // post draws its own vignette
   for (const b of document.querySelectorAll('[data-quality]')) {
     const on = quality.chosen ? b.dataset.quality === quality.chosen : b.dataset.quality === 'auto';
     b.setAttribute('aria-pressed', String(on));
   }
   const auto = document.querySelector('[data-quality="auto"]');
-  if (auto) auto.textContent = quality.chosen || !quality.sampled ? 'AUTO' : `AUTO · ${q.toUpperCase()}`;
+  if (auto) auto.textContent = quality.chosen || !quality.settled ? 'AUTO' : `AUTO · ${q.toUpperCase()}`;
 }
-applyQuality(quality.chosen ?? (touchOnly ? 'low' : 'high'));
+applyQuality(quality.chosen ?? startQuality);
 for (const b of document.querySelectorAll('[data-quality]')) {
   b.addEventListener('click', () => {
     quality.chosen = readQuality(b.dataset.quality);
     if (quality.chosen) localStorage.setItem(QUALITY_KEY, quality.chosen);
     else localStorage.removeItem(QUALITY_KEY);
-    // Back to auto: sample afresh the next time the game runs.
-    if (!quality.chosen) Object.assign(quality, { sampled: false, samples: [], sampleFrom: null });
-    applyQuality(quality.chosen ?? gfx.post.quality);
+    // Back to auto: start from the top and sample afresh while playing.
+    if (!quality.chosen) Object.assign(quality, { settled: false, samples: [], sampleFrom: null });
+    applyQuality(quality.chosen ?? startQuality);
   });
 }
-// Every frame: 2 s of frame times while playing (after a short settle), then pick once.
+// Every frame while playing: gather 2 s of frame times, then take one step.
 function sampleFrame(now, dtMs) {
-  if (quality.chosen || quality.sampled || !playing) return;
-  if (quality.sampleFrom === null) { quality.sampleFrom = now + 300; return; }
+  if (quality.chosen || quality.settled || !playing) return;
+  if (quality.sampleFrom === null) { quality.sampleFrom = now + QUALITY_SETTLE_MS; return; }
   if (now < quality.sampleFrom) return;
   quality.samples.push(dtMs);
   if (now - quality.sampleFrom < QUALITY_SAMPLE_MS) return;
-  quality.sampled = true;
-  applyQuality(pickQuality(quality.samples, { touch: touchOnly }));
+  const step = stepQuality(gfx.post.quality, quality.samples, { touch: touchOnly });
+  Object.assign(quality, { settled: step.settled, samples: [], sampleFrom: null });
+  applyQuality(step.quality);
 }
 
 // ---------- loop ----------
