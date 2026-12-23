@@ -179,7 +179,10 @@ export function createEnemies(scene, hooks) {
     mesh.scale.setScalar(0.01);
     scene.add(mesh);
     const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0 };
-    mesh.traverse((o) => (o.userData.enemy = enemy));
+    mesh.traverse((o) => {
+      o.userData.enemy = enemy;
+      if (o.isMesh) o.castShadow = true; // the High-only shadow light (render.js)
+    });
     list.push(enemy);
     return enemy;
   }

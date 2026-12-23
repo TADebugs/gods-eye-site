@@ -8,7 +8,7 @@ import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
-import { hazardLevelFor, themeFor, trapLevel } from './themes.js';
+import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
 import { readQuality, stepQuality } from './quality.js';
@@ -642,6 +642,31 @@ function tickGod(now) {
 }
 
 // ---------- the player ----------
+// Props in room corners (themes.js roomProps, drawn by render.js) can't be
+// walked through. They stand in corner cells away from every door and clear
+// of the cell's centre, so they never cut a way off; a move that ends inside
+// one is refused only if it goes deeper, so nobody can be caught in one.
+const propMemo = new WeakMap(); // block -> { sig, list }
+function propBlockers(level, block) {
+  const sig = `${level.number}|${theme.id}|${block.exits.map((e) => `${e.id}@${e.cell}`).join(',')}`;
+  const have = propMemo.get(block);
+  if (have?.sig === sig) return have.list;
+  const list = roomProps(level, block, theme).flatMap((p) => p.blockers);
+  propMemo.set(block, { sig, list });
+  return list;
+}
+function clearOfProps(level, x0, z0, x, z, r = 0.35) {
+  const id = blockAt(level, ...toCell(x, z));
+  const block = id && level.blocks.find((b) => b.id === id);
+  if (!block || block.kind !== 'room') return true;
+  for (const c of propBlockers(level, block)) {
+    const d = Math.hypot(x - c.x, z - c.z);
+    if (d < c.r + r && d < Math.hypot(x0 - c.x, z0 - c.z)) return false;
+  }
+  return true;
+}
+const canWalk = (level, x0, z0, x, z) => canStand(level, x0, z0, x, z) && clearOfProps(level, x0, z0, x, z);
+
 function updatePlayer(dt, now) {
   const frozen = enemies.frozen(now);
   const prevX = player.x;
@@ -656,8 +681,8 @@ function updatePlayer(dt, now) {
     s /= len;
     const nx = player.x + (-Math.sin(player.yaw) * f + Math.cos(player.yaw) * s) * PLAYER_SPEED * dt;
     const nz = player.z + (-Math.cos(player.yaw) * f - Math.sin(player.yaw) * s) * PLAYER_SPEED * dt;
-    if (canStand(run.level, player.x, player.z, nx, player.z)) player.x = nx;
-    if (canStand(run.level, player.x, player.z, player.x, nz)) player.z = nz;
+    if (canWalk(run.level, player.x, player.z, nx, player.z)) player.x = nx;
+    if (canWalk(run.level, player.x, player.z, player.x, nz)) player.z = nz;
   }
   const { landed, jumped } = stepMotion(motion, dt, now, { frozen });
   if (landed && !reducedQuery.matches) dipStartedAt = now;
@@ -734,8 +759,8 @@ function tickHazards(dt, now) {
     const sx = out.push.x / n;
     const sz = out.push.z / n;
     for (let k = 0; k < n; k++) {
-      if (canStand(level, player.x, player.z, player.x + sx, player.z)) player.x += sx;
-      if (canStand(level, player.x, player.z, player.x, player.z + sz)) player.z += sz;
+      if (canWalk(level, player.x, player.z, player.x + sx, player.z)) player.x += sx;
+      if (canWalk(level, player.x, player.z, player.x, player.z + sz)) player.z += sz;
     }
     // The rules remember where the player ended up, not where the push began.
     level.hazardMem = { x: player.x, z: player.z, known: true };

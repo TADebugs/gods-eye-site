@@ -1,11 +1,13 @@
 // Everything three.js: renderer, lights, the meshes for GOD's blocks (which
 // rise out of the dark when built), exit markers, the green goal pad, the player's
-// body (only GOD's camera sees it) and the two-camera capture.
+// body (only GOD's camera sees it), the set dressing (props in room corners,
+// torch sconces, light shafts) and the two-camera capture.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CELL, DIRS, isOpen } from './grid.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createPost, DEFAULT_GRADING } from './post.js';
-import { texturePaths } from './themes.js';
+import { texturePaths, roomProps, propModels } from './themes.js';
 import { emberGeometry, emberMaterial, emberPoints, setLavaGlow } from './lava-art.js';
 
 const WALL_H = 5.4;
@@ -16,6 +18,8 @@ const UNVEIL_MS = 500; // a hidden door's false wall sinks away
 const CAPTURE_W = 512;
 const CAPTURE_H = 288;
 const TORCH_COLOR = 0xff9c4c;
+const SHAFT_H = WALL_H - 0.15; // floor to the ceiling's underside
+const SHAFT_TILT = new THREE.Euler(0.07, 0, 0.15); // every shaft leans the same way: one sky
 
 // options.reduced() -> prefers-reduced-motion (post grain and smear hold still).
 export function createRenderer(canvas, { reduced = () => false } = {}) {
@@ -26,6 +30,9 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.6;
+  // One shadow-casting light (High only, see setQuality): soft edges, small map.
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   // A soft room reflection for polished metal (traps opt in; scene.environment stays empty).
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -77,6 +84,38 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   addGlow(mat.seam, 1.6);
   addGlow(mat.flame, 1.9);
 
+  // Set dressing: iron for sconces and the anvil, wax and candle flames,
+  // shared geometry (kept out of disposeGroup, see keepGeo).
+  const iron = new THREE.MeshStandardMaterial({ color: 0x4a4542, roughness: 0.42, metalness: 0.8 });
+  const stumpWood = new THREE.MeshStandardMaterial({ color: 0x24180f, roughness: 0.9 });
+  const wax = new THREE.MeshStandardMaterial({ color: 0xd9ccb0, roughness: 0.7, emissive: 0x3a2408, emissiveIntensity: 0.5 });
+  const candleFlame = new THREE.MeshBasicMaterial({ color: 0xffb35a });
+  addGlow(candleFlame, 2.4);
+  const coalGlow = new THREE.MeshBasicMaterial({ color: 0xff5a14 });
+  addGlow(coalGlow, 2.2);
+  const coalAsh = new THREE.MeshStandardMaterial({ color: 0x1a1412, roughness: 1 });
+  const geo = {
+    plate: keep(new THREE.BoxGeometry(0.18, 0.34, 0.05)),
+    arm: keep(new THREE.BoxGeometry(0.05, 0.05, 0.3)),
+    cup: keep(new THREE.CylinderGeometry(0.1, 0.05, 0.12, 10)),
+    candle: keep(new THREE.CylinderGeometry(1, 1, 1, 8).translate(0, 0.5, 0)),
+    candleFlame: keep(new THREE.SphereGeometry(1, 8, 6)),
+    coals: keep(new THREE.CircleGeometry(0.27, 18).rotateX(-Math.PI / 2)),
+    coalLump: keep(new THREE.DodecahedronGeometry(1, 0)),
+    stump: keep(new THREE.CylinderGeometry(0.26, 0.3, 0.5, 14).translate(0, 0.25, 0)),
+    anvilFoot: keep(new THREE.BoxGeometry(0.3, 0.07, 0.46).translate(0, 0.535, 0)),
+    anvilWaist: keep(new THREE.BoxGeometry(0.18, 0.16, 0.32).translate(0, 0.65, 0)),
+    anvilFace: keep(new THREE.BoxGeometry(0.28, 0.12, 0.62).translate(0, 0.79, 0)),
+    anvilHeel: keep(new THREE.BoxGeometry(0.2, 0.08, 0.12).translate(0, 0.79, -0.36)),
+    anvilHorn: keep(new THREE.ConeGeometry(0.085, 0.36, 12).rotateX(Math.PI / 2).translate(0, 0.79, 0.49)),
+    shaft: keep(new THREE.CylinderGeometry(0.34, 0.95, SHAFT_H, 28, 1, true)),
+    pool: keep(new THREE.PlaneGeometry(2.6, 2.6).rotateX(-Math.PI / 2)),
+    hole: keep(new THREE.PlaneGeometry(0.9, 0.9).rotateX(Math.PI / 2)),
+  };
+  const shaftMat = shaftMaterial();
+  const poolMat = discMaterial();
+  const holeMat = discMaterial();
+
   const world = new THREE.Group();
   scene.add(world);
   const blockMeshes = new Map(); // block id -> { group, born }
@@ -92,6 +131,17 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   });
   const playerLight = new THREE.PointLight(0xffd9a0, 10, 10, 2);
   scene.add(playerLight);
+  // On High the lantern is split: part stays a point light, part becomes a spot
+  // held just above and behind the player's shoulder that casts the only
+  // shadows (props, angels, the fox), forward and a little aside so they show.
+  const shadowLight = new THREE.SpotLight(0xffd9a0, 0, 12, 0.8, 0.85, 2); // tight cone and reach: fragments outside skip the shadow lookups
+  shadowLight.shadow.mapSize.set(1024, 1024);
+  shadowLight.shadow.camera.near = 0.3;
+  shadowLight.shadow.bias = -0.0005;
+  shadowLight.shadow.normalBias = 0.03;
+  shadowLight.visible = false;
+  scene.add(shadowLight, shadowLight.target);
+  let shadowsOn = false;
   let mood = { torches: 1, fog: 1 }; // fog: a multiple of the theme's density
 
   // The player's body, seen only by GOD.
@@ -121,6 +171,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const alongX = dj !== 0;
     const wall = new THREE.Mesh(cellUv(new THREE.BoxGeometry(alongX ? CELL : 0.4, WALL_H, alongX ? 0.4 : CELL)), kind === 'sealed' ? mat.sealed : mat.wall);
     wall.position.set(ex, WALL_H / 2 - 0.1, ez);
+    wall.receiveShadow = true;
     group.add(wall);
     if (kind === 'potential') {
       // A golden seam: GOD could open the wall here.
@@ -141,6 +192,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const cz = (block.j0 + (block.h - 1) / 2) * CELL;
     const floor = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.floor);
     floor.position.set(cx, -0.15, cz);
+    floor.receiveShadow = true;
     group.add(floor);
     if (!theme?.noCeiling) {
       const ceiling = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.ceiling);
@@ -168,17 +220,186 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         wallAt(group, i, j, dir, exit ? exit.state : 'wall');
       }
     }
-    // Torches: two per room, one per corridor.
-    const torchCount = block.kind === 'room' ? 2 : 1;
-    for (let t = 0; t < torchCount; t++) {
-      const tx = block.kind === 'room' ? cx + (t === 0 ? -w / 2 + 0.35 : w / 2 - 0.35) : cx;
-      const tz = block.kind === 'room' ? cz : cz;
-      const flame = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), mat.flame);
-      flame.position.set(tx, 3, tz);
-      group.add(flame);
-      torchSpots.push({ block: block.id, x: tx, z: tz });
+    // Torches on iron sconces: two per room, one per corridor, always on solid wall.
+    for (const m of torchMounts(level, block)) {
+      const yaw = Math.atan2(m.nx, m.nz);
+      const at = (o, out, y) => {
+        o.position.set(m.x + m.nx * out, y, m.z + m.nz * out);
+        o.rotation.y = yaw;
+        group.add(o);
+        return o;
+      };
+      at(new THREE.Mesh(geo.plate, iron), 0.025, 2.78);
+      at(new THREE.Mesh(geo.arm, iron), 0.17, 2.8);
+      at(new THREE.Mesh(geo.cup, iron), 0.3, 2.88);
+      at(new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), mat.flame), 0.3, 3.02).scale.set(0.85, 1.45, 0.85);
+      // The light itself sits a little further out than the flame, so the wall
+      // behind it is lit warmly rather than burnt white, and (for a torch near a
+      // corner) up to 0.7 m toward the wall's middle, so the wall round the
+      // corner doesn't get a bright patch whose flame is out of sight.
+      torchSpots.push({ block: block.id, x: m.x + m.nx * 0.6 + (m.slide?.[0] ?? 0), z: m.z + m.nz * 0.6 + (m.slide?.[1] ?? 0) });
+    }
+    if (block.kind === 'room') {
+      dressRoom(group, level, block);
+      addShaft(group, level, block);
     }
     return group;
+  }
+
+  // Where a block's torches hang: in a room on the W and E walls, on the solid
+  // stretch nearest each wall's middle (never in a doorway, open or not); in a
+  // corridor on one side wall halfway along (the side picked from its id, so
+  // corridors don't all agree). Each mount is a point on the wall's inner face
+  // and the way back into the block (nx, nz).
+  function torchMounts(level, block) {
+    const solid = (i, j, dir) => {
+      const { di, dj } = DIRS[dir];
+      if (isOpen(level, [i, j], [i + di, j + dj])) return false;
+      return !block.exits.some((e) => e.cell[0] === i && e.cell[1] === j && e.dir === dir);
+    };
+    const mount = (i, j, dir) => {
+      const { di, dj } = DIRS[dir];
+      return { x: i * CELL + di * (CELL / 2 - 0.2), z: j * CELL + dj * (CELL / 2 - 0.2), nx: -di, nz: -dj };
+    };
+    const out = [];
+    if (block.kind === 'room') {
+      const mid = block.j0 + (block.h - 1) / 2;
+      for (const [i, dir, lean] of [[block.i0, 'W', 1], [block.i0 + block.w - 1, 'E', -1]]) {
+        // Ties (two stretches equally near the middle) go north on the W wall
+        // and south on the E wall, so a room's two torches face each other across it.
+        const js = Array.from({ length: block.h }, (_, k) => block.j0 + k).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid) || (a - b) * lean);
+        const j = js.find((jj) => solid(i, jj, dir));
+        if (j === undefined) continue;
+        const m = mount(i, j, dir);
+        m.slide = [0, Math.max(-0.7, Math.min(0.7, (mid - j) * CELL))];
+        out.push(m);
+      }
+      return out;
+    }
+    const cells = [...block.cells].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const [i, j] = cells[Math.floor((cells.length - 1) / 2)];
+    const sides = block.w > 1 ? ['N', 'S'] : ['W', 'E'];
+    const first = Number(block.id.replace(/\D/g, '')) % 2;
+    const dir = [sides[first], sides[1 - first]].find((d) => solid(i, j, d));
+    if (dir) out.push(mount(i, j, dir));
+    return out;
+  }
+
+  // ---- props: clusters in room corners (themes.js roomProps) ----
+  // Models come from the theme's glTFs once they have loaded (until then the
+  // corner is bare); candles, plinths and the anvil are drawn here at once.
+  function dressRoom(group, level, block) {
+    for (const prop of roomProps(level, block, theme)) {
+      for (const it of prop.items) {
+        const holder = new THREE.Group();
+        holder.position.set(it.x, it.y ?? 0, it.z);
+        holder.rotation.y = it.yaw;
+        holder.scale.setScalar(it.s ?? 1);
+        holder.userData.propKey = `${it.m}@${it.x.toFixed(2)},${it.z.toFixed(2)}`;
+        group.add(holder);
+        if (it.m === 'candles') candles(holder, it, block.id);
+        else if (it.m === 'plinth') plinth(holder, it);
+        else if (it.m === 'anvil') anvil(holder);
+        else if (it.m === 'coals') coals(holder, it, block.id);
+        else {
+          holder.userData.model = it.m;
+          holder.userData.tint = it.tint ?? null;
+          fillModel(holder);
+        }
+      }
+    }
+  }
+
+  function solidMesh(geometry, material) {
+    const m = new THREE.Mesh(geometry, material);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  // A cluster of n candles of uneven height, their flames blooming, with one
+  // low, dim light of their own (it joins the torch pool).
+  function candles(holder, it, blockId) {
+    const r = seeded(it.seed);
+    const n = it.n ?? 4;
+    for (let k = 0; k < n; k++) {
+      const a = k * 2.4 + r() * 0.8;
+      const d = k === 0 ? 0 : 0.06 + 0.13 * Math.sqrt(k / n) + r() * 0.03;
+      const h = (k === 0 ? 0.3 : 0.08 + r() * 0.2) * (it.tall ?? 1);
+      const rad = 0.022 + r() * 0.016;
+      const x = Math.cos(a) * d;
+      const z = Math.sin(a) * d;
+      const stick = solidMesh(geo.candle, wax);
+      stick.scale.set(rad, h, rad);
+      stick.position.set(x, 0, z);
+      const flame = new THREE.Mesh(geo.candleFlame, candleFlame);
+      flame.scale.set(0.016, 0.034, 0.016);
+      flame.position.set(x, h + 0.035, z);
+      holder.add(stick, flame);
+    }
+    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: 0.55, base: 3.2, color: 0xffa860 });
+  }
+
+  // A stone plinth in the theme's own wall stone (slate in the Crypt, plaster in the Void).
+  function plinth(holder, it) {
+    const h = it.h ?? 1;
+    const base = solidMesh(cellUv(new THREE.BoxGeometry(0.66, 0.12, 0.66)), mat.wall);
+    base.position.y = 0.06;
+    const body = solidMesh(cellUv(new THREE.BoxGeometry(0.5, h - 0.22, 0.5)), mat.wall);
+    body.position.y = 0.12 + (h - 0.22) / 2;
+    const cap = solidMesh(cellUv(new THREE.BoxGeometry(0.62, 0.1, 0.62)), mat.wall);
+    cap.position.y = h - 0.05;
+    holder.add(base, body, cap);
+  }
+
+  // Live coals in an open drum (a brazier), glowing, with a low light of their own.
+  function coals(holder, it, blockId) {
+    holder.add(new THREE.Mesh(geo.coals, coalGlow));
+    const r = seeded(it.seed);
+    for (let k = 0; k < 9; k++) {
+      const a = r() * Math.PI * 2;
+      const d = Math.sqrt(r()) * 0.2;
+      const lump = new THREE.Mesh(geo.coalLump, k % 3 ? coalAsh : coalGlow);
+      lump.scale.setScalar(0.035 + r() * 0.03);
+      lump.position.set(Math.cos(a) * d, 0.01, Math.sin(a) * d);
+      lump.rotation.set(r() * 3, r() * 3, 0);
+      holder.add(lump);
+    }
+    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: (it.y ?? 0) + 0.5, base: 4.5, color: 0xff6a24, flicker: 1.2 });
+  }
+
+  // A blacksmith's anvil on a wooden stump.
+  function anvil(holder) {
+    holder.add(solidMesh(geo.stump, stumpWood));
+    for (const g of [geo.anvilFoot, geo.anvilWaist, geo.anvilFace, geo.anvilHeel, geo.anvilHorn]) holder.add(solidMesh(g, iron));
+  }
+
+  // ---- light shafts: a cone of dusty light from a crack in the ceiling ----
+  // Additive, no depth write (GTAO skips it), on the ceiling layer (GOD looks
+  // straight down through ceilings and doesn't see them either). One a room,
+  // off the middle so it misses the way-up pad.
+  function addShaft(group, level, block) {
+    if (!theme?.shafts || theme.noCeiling) return;
+    const r = seeded(`${level.number}:${block.id}:shaft`);
+    const cx = (block.i0 + (block.w - 1) / 2) * CELL;
+    const cz = (block.j0 + (block.h - 1) / 2) * CELL;
+    const d = Math.max(1.9, (block.w - 1) * CELL / 4);
+    const x = cx + (r() < 0.5 ? -1 : 1) * d * (0.8 + 0.3 * r());
+    const z = cz + (r() < 0.5 ? -1 : 1) * d * (0.8 + 0.3 * r());
+    const shaft = new THREE.Mesh(geo.shaft, shaftMat);
+    shaft.position.set(x, SHAFT_H / 2, z);
+    shaft.rotation.copy(SHAFT_TILT);
+    const foot = new THREE.Vector3(0, -SHAFT_H / 2, 0).applyEuler(SHAFT_TILT);
+    const top = new THREE.Vector3(0, SHAFT_H / 2, 0).applyEuler(SHAFT_TILT);
+    const pool = new THREE.Mesh(geo.pool, poolMat);
+    pool.position.set(x + foot.x, 0.025, z + foot.z);
+    const hole = new THREE.Mesh(geo.hole, holeMat);
+    hole.position.set(x + top.x, SHAFT_H - 0.01, z + top.z);
+    for (const o of [shaft, pool, hole]) {
+      o.layers.set(2);
+      o.renderOrder = 2;
+      group.add(o);
+    }
   }
 
   // Ankle-deep water: a glassy sheet whose ripples catch the torches. Cells a
@@ -223,13 +444,25 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const old = blockMeshes.get(block.id);
     if (!old) return addBlock(level, block, false);
     world.remove(old.group);
-    disposeGroup(old.group);
     for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === block.id) torchSpots.splice(k, 1);
     const group = buildBlockGroup(level, block);
     group.position.y = old.group.position.y;
+    // A prop whose corner is now beside a new door (a wall split for a fork)
+    // sinks into the floor instead of vanishing.
+    const fresh = new Set();
+    group.traverse((o) => { if (o.userData.propKey) fresh.add(o.userData.propKey); });
+    const leaving = old.group.children.filter((o) => o.userData.propKey && !fresh.has(o.userData.propKey));
+    for (const h of leaving) {
+      old.group.remove(h);
+      h.position.y += old.group.position.y;
+      world.add(h);
+      sinking.push({ obj: h, from: h.position.y, born: performance.now() });
+    }
+    disposeGroup(old.group);
     world.add(group);
     blockMeshes.set(block.id, { group, block, born: old.born });
   }
+  const sinking = []; // { obj, from, born }: props leaving a corner
 
   function dropBlock(id) {
     const entry = blockMeshes.get(id);
@@ -466,9 +699,117 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     m.roughness = look.roughness ?? 1;
     m.metalness = look.metalness ?? 0;
     m.normalScale.setScalar(look.normal ?? 1);
-    m.envMap = look.env ? envMap : null;
+    m.envMap = look.env ? (scene.environment ?? envMap) : null;
     m.envMapIntensity = look.env ?? 0;
     m.needsUpdate = true;
+  }
+
+  // ---- prop models: only the current theme's glTFs are loaded and kept ----
+  const gltfLoader = new GLTFLoader();
+  const models = new Map(); // Poly Haven id -> { scene, tinted, dropped }
+
+  function loadProps(t) {
+    const want = propModels(t);
+    const ids = new Set(want.map((w) => w.id));
+    for (const [id, entry] of models) {
+      if (ids.has(id)) continue; // a model two themes share stays
+      entry.dropped = true;
+      disposeModel(entry);
+      models.delete(id);
+    }
+    for (const { id, url } of want) {
+      if (models.has(id)) continue;
+      const entry = { scene: null, tinted: new Map(), dropped: false };
+      models.set(id, entry);
+      gltfLoader.load(url, (gltf) => {
+        entry.scene = gltf.scene;
+        entry.scene.traverse((o) => { if (o.isMesh) keepGeo.add(o.geometry); });
+        if (entry.dropped || models.get(id) !== entry) { disposeModel(entry); return; } // climbed on while it loaded
+        fillAll();
+      }, undefined, () => {}); // missing: those corners stay bare
+    }
+  }
+
+  function disposeModel(entry) {
+    if (!entry.scene) return;
+    const textures = new Set();
+    const materials = new Set(entry.tinted.values());
+    entry.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      o.geometry.dispose();
+      materials.add(o.material);
+    });
+    for (const m of materials) {
+      for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap']) if (m[key]) textures.add(m[key]);
+      m.dispose();
+    }
+    for (const tex of textures) tex.dispose();
+    entry.scene = null;
+    entry.tinted.clear();
+  }
+
+  // Put a model in an empty prop holder, if it has loaded (instances share its geometry).
+  function fillModel(holder) {
+    const entry = models.get(holder.userData.model);
+    if (!entry?.scene || holder.userData.filled) return;
+    const tint = holder.userData.tint;
+    const inst = entry.scene.clone(true);
+    inst.traverse((o) => {
+      if (!o.isMesh) return;
+      if (tint !== null) {
+        const key = `${o.material.uuid}:${tint}`;
+        if (!entry.tinted.has(key)) {
+          const m = o.material.clone();
+          m.color.multiply(new THREE.Color(tint));
+          entry.tinted.set(key, m);
+        }
+        o.material = entry.tinted.get(key);
+      }
+      o.castShadow = true;
+      o.receiveShadow = true;
+    });
+    holder.add(inst);
+    holder.userData.filled = true;
+  }
+
+  function fillAll() {
+    for (const { group } of blockMeshes.values()) {
+      const empty = [];
+      group.traverse((o) => { if (o.userData.model && !o.userData.filled) empty.push(o); });
+      empty.forEach(fillModel);
+    }
+  }
+
+  // ---- a theme's faint environment (Flooded, Foundry): a tinted sky and two glows ----
+  // Built once per theme and kept: two small PMREMs (Flooded, Foundry), cheaper
+  // than rebuilding one at every level.
+  const envMaps = new Map(); // theme id -> PMREM texture
+  function themeEnv(t) {
+    if (!t.env) return null;
+    if (envMaps.has(t.id)) return envMaps.get(t.id);
+    const s = new THREE.Scene();
+    const skyGeo = new THREE.SphereGeometry(10, 24, 12);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      uniforms: { top: { value: new THREE.Color(t.env.top) }, bottom: { value: new THREE.Color(t.env.bottom) } },
+      vertexShader: 'varying vec3 vDir; void main() { vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying vec3 vDir; void main() { gl_FragColor = vec4(mix(bottom, top, smoothstep(-0.5, 0.6, vDir.y)), 1.0); }',
+    });
+    s.add(new THREE.Mesh(skyGeo, skyMat));
+    const panelGeo = new THREE.PlaneGeometry(2.2, 1.4);
+    const panelMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(t.env.glow).multiplyScalar(4), side: THREE.DoubleSide });
+    for (const [x, y, z] of [[7, 1.5, 2], [-6, 0.8, -5], [1, 2.5, 8]]) {
+      const p = new THREE.Mesh(panelGeo, panelMat);
+      p.position.set(x, y, z);
+      p.lookAt(0, 0, 0);
+      s.add(p);
+    }
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const tex = pmrem.fromScene(s, 0.02).texture;
+    pmrem.dispose();
+    for (const o of [skyGeo, skyMat, panelGeo, panelMat]) o.dispose();
+    envMaps.set(t.id, tex);
+    return tex;
   }
 
   function setGlowBase(material, hex) {
@@ -494,11 +835,25 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     setGlowBase(mat.flame, t.flame ?? 0xffa04c);
     lastPool = 0; // re-colour the torch pool on the next frame
     post.setGrading({ ...DEFAULT_GRADING, ...(t.grading ?? {}) });
+    // Flooded and Foundry get a faint tinted environment on everything standard
+    // (the water and polished plate reflect it more strongly).
+    scene.environment = themeEnv(t);
+    scene.environmentIntensity = t.env?.intensity ?? 0;
     if (t.water) {
       mat.water.normalMap = ripples();
       mat.water.normalScale.setScalar(0.28);
+      mat.water.envMap = scene.environment ?? envMap;
       mat.water.needsUpdate = true;
     }
+    if (t.shafts) {
+      shaftMat.uniforms.uColor.value.setHex(t.shafts.color);
+      shaftMat.uniforms.uStrength.value = t.shafts.strength;
+      poolMat.uniforms.uColor.value.setHex(t.shafts.color);
+      poolMat.uniforms.uStrength.value = t.shafts.strength * 0.32;
+      holeMat.uniforms.uColor.value.setHex(t.shafts.color);
+      holeMat.uniforms.uStrength.value = t.shafts.strength * 2.2;
+    }
+    loadProps(t);
     dropOtherTextures(t.id);
     const ready = texSets.get(t.id)?.set;
     const promise = loadThemeTextures(t);
@@ -527,6 +882,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     for (const d of dusts) { world.remove(d.points); d.points.geometry.dispose(); d.points.material.dispose(); }
     dusts.length = 0;
     for (const id of [...disguises.keys()]) dropDisguise(id);
+    for (const p of sinking) { world.remove(p.obj); disposeGroup(p.obj); }
+    sinking.length = 0;
     setWayUp(null);
   }
 
@@ -578,6 +935,11 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         dusts.splice(dusts.indexOf(d), 1);
       }
     }
+    for (const p of [...sinking]) {
+      const t = reduced ? 1 : Math.min(1, (now - p.born) / 700);
+      p.obj.position.y = p.from - 1.8 * t * t;
+      if (t >= 1) { world.remove(p.obj); disposeGroup(p.obj); sinking.splice(sinking.indexOf(p), 1); }
+    }
     for (const [id, d] of [...disguises]) {
       if (d.sinkFrom === null) continue;
       const t = reduced ? 1 : Math.min(1, (now - d.sinkFrom) / UNVEIL_MS);
@@ -622,7 +984,17 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       light.intensity = Math.max(0, base * mood.torches + flicker * Math.sin(k + now * 0.007) + fierce);
     });
     playerLight.position.set(player.x, 2.2, player.z);
-    playerLight.intensity = 4 + 7 * mood.torches;
+    const lantern = 4 + 7 * mood.torches;
+    playerLight.intensity = shadowsOn ? lantern * 0.5 : lantern;
+    if (shadowsOn) {
+      const fx = -Math.sin(player.yaw);
+      const fz = -Math.cos(player.yaw);
+      // Behind the right shoulder, aimed down the way the player looks.
+      shadowLight.position.set(player.x - fx * 0.4 - fz * 0.85, 3.0, player.z - fz * 0.4 + fx * 0.85);
+      shadowLight.target.position.set(player.x + fx * 4.5, 0.3, player.z + fz * 4.5);
+      shadowLight.intensity = lantern * 0.75; // a bit more than the point gave up: it hangs further from what it lights
+    }
+    if (!reduced) shaftMat.uniforms.uTime.value = now / 1000;
     avatar.position.set(player.x, 0, player.z);
     avatar.rotation.y = player.yaw;
   }
@@ -697,6 +1069,10 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   function setQuality(q) {
     post.setQuality(q);
     setGlow(post.quality !== 'low');
+    shadowsOn = post.quality === 'high';
+    shadowLight.visible = shadowsOn;
+    shadowLight.castShadow = shadowsOn;
+    if (!shadowsOn) shadowLight.intensity = 0;
   }
 
   return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
@@ -720,9 +1096,118 @@ function cellUv(geo, faces = 6) {
   return geo;
 }
 
+// Geometry shared between blocks (sconces, candles, shafts, the prop models'
+// meshes): disposeGroup leaves it alone; its owner disposes it.
+const keepGeo = new WeakSet();
+function keep(geometry) {
+  keepGeo.add(geometry);
+  return geometry;
+}
+
+// A small seeded random stream (mulberry32) from a number or a string.
+function seeded(seed) {
+  let a = typeof seed === 'number' ? Math.floor(seed * 4294967296) : [...seed].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261);
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Light that adds and fades into the fog rather than toward its colour.
+const ADDITIVE_FOG = `
+  #ifdef USE_FOG
+    #ifdef FOG_EXP2
+      float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth);
+    #else
+      float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+    #endif
+    gl_FragColor.rgb *= 1.0 - fogFactor;
+  #endif`;
+
+// A light shaft: brightest at the ceiling, gone before the floor, soft at its
+// silhouette (view-facing), with faint slow streaks of dust.
+function shaftMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uColor: { value: new THREE.Color(0xffffff) }, uStrength: { value: 0.5 }, uTime: { value: 0 } }]),
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = -mvPosition.xyz;
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uStrength;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      #include <fog_pars_fragment>
+      void main() {
+        float facing = abs(dot(normalize(vN), normalize(vV)));
+        float edge = facing * facing * facing;
+        float near = smoothstep(1.2, 5.5, length(vV)); // thins out as you walk into it
+        float h = vUv.y; // 0 at the floor, 1 at the ceiling
+        float fall = smoothstep(0.0, 0.45, h) * (0.3 + 0.7 * h * h);
+        float streak = 0.72 + 0.28 * sin(vUv.x * 43.0 + uTime * 0.21) * sin(vUv.x * 17.0 - uTime * 0.13 + h * 2.5);
+        gl_FragColor = vec4(uColor * (edge * fall * streak * near * uStrength), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        ${ADDITIVE_FOG}
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+}
+
+// A soft round glow on a flat plane: where a shaft lands, and the crack it comes through.
+function discMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uColor: { value: new THREE.Color(0xffffff) }, uStrength: { value: 0.2 } }]),
+    vertexShader: `
+      varying vec2 vUv;
+      #include <fog_pars_vertex>
+      void main() {
+        vUv = uv;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uStrength;
+      varying vec2 vUv;
+      #include <fog_pars_fragment>
+      void main() {
+        float d = length(vUv - 0.5) * 2.0;
+        float a = pow(max(0.0, 1.0 - d), 2.2);
+        gl_FragColor = vec4(uColor * a * uStrength, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        ${ADDITIVE_FOG}
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: true,
+  });
+}
+
 function disposeGroup(group) {
   group.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
+    if (o.geometry && !keepGeo.has(o.geometry)) o.geometry.dispose();
     if (o.material?.userData?.owned) {
       o.material.map?.dispose();
       o.material.dispose();
