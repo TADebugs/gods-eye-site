@@ -10,6 +10,7 @@ import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards, TRAP_SET_DEFAULT } from './hazards.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
+import { pickQuality, readQuality } from './quality.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -23,7 +24,7 @@ const EVENTS_PER_LOOK = 12; // GOD is told at most this many events since his la
 
 let gfx;
 try {
-  gfx = createRenderer($('view'));
+  gfx = createRenderer($('view'), { reduced: () => reducedQuery.matches });
 } catch (error) {
   $('fallback').hidden = false;
   console.error('3D could not start', error);
@@ -73,7 +74,7 @@ let shownWayUp = null; // the level.wayUp the green pad is drawn for
 
 // Traps: rules in hazards.js (level.hazards), their look in hazard-art.js.
 const hazardArt = createHazardArt(gfx.scene, {
-  blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches,
+  blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches, envMap: gfx.envMap,
 });
 let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
 
@@ -83,6 +84,7 @@ const enemies = createEnemies(gfx.scene, {
     player.hp = Math.max(0, player.hp - amount);
     run.damageTaken += amount;
     flash($('fx-hurt'));
+    gfx.post.pulse('damage');
     updateHp();
     if (player.hp <= 0) die();
   },
@@ -111,6 +113,7 @@ const enemies = createEnemies(gfx.scene, {
   onFreeze(seconds) {
     logEvent({ type: 'frozen', seconds });
     $('fx-freeze').classList.add('on');
+    gfx.post.pulse('freeze');
     uiAfter('freeze', seconds * 1000, () => $('fx-freeze').classList.remove('on'));
   },
 });
@@ -692,6 +695,7 @@ function tickHazards(dt, now) {
     ({ spared } = applyDamage(player, whole));
     run.damageTaken += before - player.hp;
     flash($('fx-hurt'));
+    gfx.post.pulse('damage');
     updateHp();
     if (spared) toast('The Covenant spares you. Once.', false, 2600);
     if (player.hp <= 0) { die(); return; }
@@ -950,12 +954,51 @@ $('again').addEventListener('click', () => {
 });
 addEventListener('resize', () => gfx.resize());
 
+// ---------- graphics quality ----------
+// A choice made in HOW TO PLAY is kept (localStorage); otherwise the game
+// samples 2 s of frame times after WAKE UP and picks (quality.js).
+const QUALITY_KEY = 'godseye-quality';
+const QUALITY_SAMPLE_MS = 2000;
+const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+const quality = { chosen: readQuality(localStorage.getItem(QUALITY_KEY)), samples: [], sampleFrom: null, sampled: false };
+function applyQuality(q) {
+  gfx.post.setQuality(q);
+  for (const b of document.querySelectorAll('[data-quality]')) {
+    const on = quality.chosen ? b.dataset.quality === quality.chosen : b.dataset.quality === 'auto';
+    b.setAttribute('aria-pressed', String(on));
+  }
+  const auto = document.querySelector('[data-quality="auto"]');
+  if (auto) auto.textContent = quality.chosen || !quality.sampled ? 'AUTO' : `AUTO · ${q.toUpperCase()}`;
+}
+applyQuality(quality.chosen ?? (touchOnly ? 'low' : 'high'));
+for (const b of document.querySelectorAll('[data-quality]')) {
+  b.addEventListener('click', () => {
+    quality.chosen = readQuality(b.dataset.quality);
+    if (quality.chosen) localStorage.setItem(QUALITY_KEY, quality.chosen);
+    else localStorage.removeItem(QUALITY_KEY);
+    // Back to auto: sample afresh the next time the game runs.
+    if (!quality.chosen) Object.assign(quality, { sampled: false, samples: [], sampleFrom: null });
+    applyQuality(quality.chosen ?? gfx.post.quality);
+  });
+}
+// Every frame: 2 s of frame times while playing (after a short settle), then pick once.
+function sampleFrame(now, dtMs) {
+  if (quality.chosen || quality.sampled || !playing) return;
+  if (quality.sampleFrom === null) { quality.sampleFrom = now + 300; return; }
+  if (now < quality.sampleFrom) return;
+  quality.samples.push(dtMs);
+  if (now - quality.sampleFrom < QUALITY_SAMPLE_MS) return;
+  quality.sampled = true;
+  applyQuality(pickQuality(quality.samples, { touch: touchOnly }));
+}
+
 // ---------- loop ----------
 startLevel(1);
 camera.position.set(0, 1.7, 0);
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min((now - lastFrame) / 1000, 0.05);
+  const dtMs = now - lastFrame;
+  const dt = Math.min(dtMs / 1000, 0.05);
   lastFrame = now;
   if (document.hidden) return;
   tickUi(now);
@@ -971,7 +1014,8 @@ function frame(now) {
   gfx.update(now, player, reduced);
   hazardArt.update(now, run.level);
   updateMap(now);
-  gfx.renderer.render(gfx.scene, camera);
+  sampleFrame(now, dtMs);
+  gfx.render();
 }
 requestAnimationFrame(frame);
 $('begin').disabled = false;
@@ -999,6 +1043,7 @@ window.__godseye = {
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
   hazardArt,
+  post: gfx.post, // quality and passes (post.passes.bloom etc.) for tuning
   // Lucifer and habits: the run's event log, the habits GOD is told, the
   // state GOD would get now, and a way to inject an event (e.g. { type: 'frozen' }).
   events: () => eventLog.all(),

@@ -112,6 +112,11 @@ header button { border: 1px solid #ffffff40; background: #101a18aa; color: #f1ea
 .controls, .threats { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-top: 24px; font: 11px var(--mono); color: #b9c2b4; }
 .controls b { color: #fff; margin-right: 6px; }
 .threats { margin-top: 14px; }
+.quality { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 18px; font: 11px var(--mono); color: #b9c2b4; }
+.quality span { margin-right: 10px; letter-spacing: .08em; }
+.quality button { padding: 6px 10px; border: 1px solid #f3b86344; background: transparent; color: #d2d4c4; font: 10px var(--mono); letter-spacing: .1em; cursor: pointer; }
+.quality button:hover { border-color: #f3b863aa; color: #fff; }
+.quality button[aria-pressed="true"] { border-color: var(--gold); background: #f3b8631f; color: var(--gold); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; }
 .dot.white { background: #ece9dc; }
 .dot.red { background: var(--red); box-shadow: 0 0 8px var(--red); }

@@ -3,6 +3,8 @@
 // body (only GOD's camera sees it) and the two-camera capture.
 import * as THREE from 'three';
 import { CELL, DIRS, isOpen } from './grid.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createPost } from './post.js';
 
 const WALL_H = 5.4;
 const RISE_MS = 1300;
@@ -11,8 +13,10 @@ const DUST_MS = 900;
 const UNVEIL_MS = 500; // a hidden door's false wall sinks away
 const CAPTURE_W = 512;
 const CAPTURE_H = 288;
+const TORCH_COLOR = 0xff9c4c;
 
-export function createRenderer(canvas) {
+// options.reduced() -> prefers-reduced-motion (post grain and smear hold still).
+export function createRenderer(canvas, { reduced = () => false } = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.4));
   renderer.setSize(innerWidth, innerHeight);
@@ -20,6 +24,11 @@ export function createRenderer(canvas) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.55;
+
+  // A soft room reflection for polished metal (traps opt in; scene.environment stays empty).
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
 
   const scene = new THREE.Scene();
   scene.fog = new THREE.FogExp2(0x060c0a, 0.06);
@@ -40,9 +49,10 @@ export function createRenderer(canvas) {
     floor: new THREE.MeshStandardMaterial({ map: stone, color: 0x998d77, roughness: 1 }),
     wall: new THREE.MeshStandardMaterial({ map: stone, color: 0x5a645b, roughness: 0.98 }),
     ceiling: new THREE.MeshStandardMaterial({ color: 0x141a17, roughness: 1 }),
-    seam: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
+    // Seams and flames are brighter than white so bloom picks them up.
+    seam: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc36e).multiplyScalar(2) }),
     sealed: new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.9, emissive: 0x3a0804, emissiveIntensity: 0.6 }),
-    flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
+    flame: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa04c).multiplyScalar(1.9) }),
     step: new THREE.MeshBasicMaterial({ color: 0x19c95a }),
     beam: new THREE.MeshBasicMaterial({ color: 0x3dff7d, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
   };
@@ -55,7 +65,7 @@ export function createRenderer(canvas) {
   // torch still has a visible flame.
   const torchSpots = [];
   const pool = Array.from({ length: 7 }, () => {
-    const light = new THREE.PointLight(0xff9c4c, 0, 11, 2);
+    const light = new THREE.PointLight(TORCH_COLOR, 0, 11, 2);
     scene.add(light);
     return light;
   });
@@ -300,7 +310,8 @@ export function createRenderer(canvas) {
   const blockY = (id) => blockMeshes.get(id)?.group.position.y ?? null;
 
   // Extra torches (hazard decorations) that share the light pool. key groups them for removal.
-  function addTorch(key, x, z) { torchSpots.push({ block: key, x, z }); }
+  // opts: { y, color, base, flicker } — e.g. lava: low, red-orange, a fierce flicker.
+  function addTorch(key, x, z, opts = {}) { torchSpots.push({ block: key, x, z, ...opts }); }
   function removeTorches(key) {
     for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === key) torchSpots.splice(k, 1);
   }
@@ -369,13 +380,21 @@ export function createRenderer(canvas) {
       const near = [...torchSpots].sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z));
       pool.forEach((light, k) => {
         const spot = near[k];
-        if (!spot) { light.intensity = 0; return; }
-        light.position.set(spot.x, 3, spot.z);
-        light.userData.base = 18;
+        if (!spot) { light.userData.base = 0; return; }
+        light.position.set(spot.x, spot.y ?? 3, spot.z);
+        light.color.setHex(spot.color ?? TORCH_COLOR);
+        light.userData.base = spot.base ?? 18;
+        light.userData.fierce = spot.flicker ?? 0;
       });
     }
     const flicker = reduced ? 0 : Math.sin(now * 0.004) * 1.4;
-    pool.forEach((light, k) => (light.intensity = (light.userData.base ?? 0) * mood.torches + (light.userData.base ? flicker * Math.sin(k + now * 0.007) : 0)));
+    pool.forEach((light, k) => {
+      const base = light.userData.base ?? 0;
+      if (!base) { light.intensity = 0; return; }
+      // Lava light breathes and gutters on top of the torches' slow sway.
+      const fierce = reduced ? 0 : light.userData.fierce * (0.5 * Math.sin(now * 0.0113 + k) + 0.3 * Math.sin(now * 0.0271 + k * 3) + 0.2 * Math.sin(now * 0.0047));
+      light.intensity = Math.max(0, base * mood.torches + flicker * Math.sin(k + now * 0.007) + fierce);
+    });
     playerLight.position.set(player.x, 2.2, player.z);
     playerLight.intensity = 4 + 7 * mood.torches;
     avatar.position.set(player.x, 0, player.z);
@@ -440,9 +459,13 @@ export function createRenderer(canvas) {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.4));
     renderer.setSize(innerWidth, innerHeight);
+    post.resize(innerWidth, innerHeight);
   }
 
-  return { renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  // The player's view, through post-processing at the current quality.
+  const post = createPost(renderer, scene, camera, { reduced });
+
+  return { render: post.render, post, envMap, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 function disposeGroup(group) {
