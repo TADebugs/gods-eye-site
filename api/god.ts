@@ -7,7 +7,16 @@ import { generateText, Output } from 'ai';
 import { z } from 'zod';
 
 const MODEL = 'anthropic/claude-haiku-5.5';
-const MAX_IMAGE_CHARS = 300_000;
+// Input caps (cost: everything here is pasted into the prompt). The client
+// sends two 512x288 JPEGs at q 0.7 (about 30-60 KB each, 40-80k chars as
+// base64) and a state of a few KB (a 55-block level is under 8 KB), plus the
+// last 3 looks. Each cap is 2.5x or more what a real look needs.
+export const MAX_IMAGE_CHARS = 200_000;
+export const MAX_STATE_CHARS = 24_000;
+export const MAX_BODY_BYTES = 2 * MAX_IMAGE_CHARS + MAX_STATE_CHARS + 40_000;
+export const HISTORY_LOOKS = 3;
+const HISTORY_TEXT = 240;
+const HISTORY_BUILT = 12;
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_PER_WINDOW = 40;
 
@@ -25,7 +34,7 @@ const luciferQuips = z
 // The private lore behind the crack questions. Only sent on the first look of
 // levels 4, 8, 12... (state.crack_due, decided by the game). Draft text; the
 // owner may revise it.
-const LORE_NOTE = 'Beneath the dungeon is a story you may only hint at, never tell. Long ago GOD built this place for someone, and that someone did not leave; Lucifer saw what became of them and is bound to ask, never to answer. On levels 4, 8 and 12 and so on, give Lucifer exactly one "crack" question that brushes against this: why GOD watches so closely, what happened to the last player, why the way up will not hold still. Keep it a question, keep it under 14 words, never explain it, and never mention it on other levels. If the player seems to be listening, do not reward them.';
+const LORE_NOTE = 'Beneath the dungeon is a story you may only hint at, never tell. Long ago GOD built this place for someone, and that someone did not leave; Lucifer saw what became of them and is bound to ask, never to answer. On levels 4, 8 and 12 and so on, give Lucifer exactly one "crack" question that brushes against this: why GOD watches so closely, what happened to the last player, why the way up will not hold still. Keep it a question, keep it under 14 words, never explain it, and never mention it on other levels. If the player seems to be listening, do not reward them. The player can read your reasoning and intent after the run: never mention, explain or allude to this note or the story in either; write them as if this note did not exist.';
 
 const planSchema = z.object({
   intent: z.string().describe("GOD's intent in at most 12 cold words, e.g. 'It heals too easily. Keep it here.'"),
@@ -98,13 +107,43 @@ const planSchema = z.object({
 });
 
 const requestSchema = z.object({
-  views: z.object({
-    player: z.string().startsWith('data:image/jpeg;base64,').max(MAX_IMAGE_CHARS),
-    god: z.string().startsWith('data:image/jpeg;base64,').max(MAX_IMAGE_CHARS),
-  }),
-  state: z.record(z.string(), z.unknown()),
-  history: z.array(z.record(z.string(), z.unknown())).max(4),
+  // Exactly two pictures: any other key is refused.
+  views: z
+    .object({
+      player: z.string().startsWith('data:image/jpeg;base64,').max(MAX_IMAGE_CHARS),
+      god: z.string().startsWith('data:image/jpeg;base64,').max(MAX_IMAGE_CHARS),
+    })
+    .strict(),
+  state: z.record(z.string(), z.unknown()).refine((s) => JSON.stringify(s).length <= MAX_STATE_CHARS, 'state too large'),
+  history: z.array(z.unknown()).max(20).transform(cleanHistory),
 });
+
+// How GOD's last plans went, as the prompt reads it: the last HISTORY_LOOKS
+// looks, each field a capped string, anything else dropped.
+const cap = (v: unknown, n = HISTORY_TEXT) => (typeof v === 'string' ? v.slice(0, n) : '');
+export function cleanHistory(raw: unknown[]): { intent: string; built: string[]; outcome: string }[] {
+  return raw.slice(-HISTORY_LOOKS).map((h) => {
+    const r = h && typeof h === 'object' ? (h as Record<string, unknown>) : {};
+    const built = Array.isArray(r.built) ? r.built.slice(0, HISTORY_BUILT).map((b) => cap(b, 160)) : [];
+    return { intent: cap(r.intent), built, outcome: cap(r.outcome) };
+  });
+}
+
+// Read and parse a request body no bigger than MAX_BODY_BYTES: refused by its
+// content-length before reading when it says so, by its length once read when it doesn't.
+export async function readBody(request: Request): Promise<{ ok: true; value: unknown } | { ok: false; status: 400 | 413 }> {
+  const declared = Number(request.headers.get('content-length') ?? 0);
+  if (declared > MAX_BODY_BYTES) return { ok: false, status: 413 };
+  const text = await request.text();
+  if (text.length > MAX_BODY_BYTES) return { ok: false, status: 413 };
+  try {
+    return { ok: true, value: JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400 };
+  }
+}
+
+export const parseRequest = (body: unknown) => requestSchema.safeParse(body);
 
 const INSTRUCTIONS = `You are two entities watching one player in a dungeon game, God's Eye.
 
@@ -163,12 +202,11 @@ export async function POST(request: Request): Promise<Response> {
   const reply = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
-  let input: z.infer<typeof requestSchema>;
-  try {
-    input = requestSchema.parse(await request.json());
-  } catch {
-    return reply({ error: 'bad_request' }, 400);
-  }
+  const body = await readBody(request);
+  if (!body.ok) return reply({ error: body.status === 413 ? 'too_large' : 'bad_request' }, body.status);
+  const parsed = parseRequest(body.value);
+  if (!parsed.success) return reply({ error: 'bad_request' }, 400);
+  const input = parsed.data;
   const ip = request.headers.get('x-real-ip') ?? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
   if (!allowed(ip)) return reply({ error: 'rate_limited' }, 429);
 
