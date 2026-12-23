@@ -4,7 +4,9 @@
 import * as THREE from 'three';
 import { CELL, DIRS, isOpen } from './grid.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { createPost } from './post.js';
+import { createPost, DEFAULT_GRADING } from './post.js';
+import { texturePaths } from './themes.js';
+import { emberGeometry, emberMaterial, emberPoints } from './lava-art.js';
 
 const WALL_H = 5.4;
 const RISE_MS = 1300;
@@ -34,7 +36,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   scene.fog = new THREE.FogExp2(0x060c0a, 0.06);
   // A dim fill (cool from above, warm bounce from the floor) so stone, corners and
   // wall bases read between torches: mid-tones for AO and grading to shape.
-  scene.add(new THREE.HemisphereLight(0x9cb5a6, 0x2a2018, 2.6));
+  const hemi = new THREE.HemisphereLight(0x9cb5a6, 0x2a2018, 2.6);
+  scene.add(hemi);
 
   const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 80);
   camera.rotation.order = 'YXZ';
@@ -42,15 +45,14 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const godCam = new THREE.PerspectiveCamera(60, CAPTURE_W / CAPTURE_H, 0.1, 80);
   godCam.layers.enable(1);
 
-  const stone = new THREE.TextureLoader().load('/assets/cc0/monastery-floor.jpg');
-  stone.colorSpace = THREE.SRGBColorSpace;
-  stone.wrapS = stone.wrapT = THREE.RepeatWrapping;
-  stone.anisotropy = 4;
-
+  // Floor, wall and ceiling are shared by every block (their UVs are in 3 m
+  // cells, see cellUv), so a theme's maps go on three materials, not per block.
   const mat = {
-    floor: new THREE.MeshStandardMaterial({ map: stone, color: 0x998d77, roughness: 1 }),
-    wall: new THREE.MeshStandardMaterial({ map: stone, color: 0x7a8278, roughness: 0.98 }),
+    floor: new THREE.MeshStandardMaterial({ color: 0x5e5650, roughness: 1 }),
+    wall: new THREE.MeshStandardMaterial({ color: 0x56505c, roughness: 1 }),
     ceiling: new THREE.MeshStandardMaterial({ color: 0x141a17, roughness: 1 }),
+    // Dark and glassy: the ripples' glints carry it, a faint reflection, no milkiness.
+    water: new THREE.MeshStandardMaterial({ color: 0x06262a, roughness: 0.24, metalness: 0.1, transparent: true, opacity: 0.72, depthWrite: false, envMap, envMapIntensity: 0.3 }),
     seam: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
     sealed: new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.9, emissive: 0x3a0804, emissiveIntensity: 0.6 }),
     flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
@@ -81,6 +83,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // A small pool of real lights follows the player between torches; every
   // torch still has a visible flame.
   const torchSpots = [];
+  let theme = null; // the level's look (themes.js); set by applyTheme
   const pool = Array.from({ length: 7 }, () => {
     const light = new THREE.PointLight(TORCH_COLOR, 0, 15, 1.6); // a longer, softer reach than physical
     scene.add(light);
@@ -88,7 +91,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   });
   const playerLight = new THREE.PointLight(0xffd9a0, 10, 10, 2);
   scene.add(playerLight);
-  let mood = { torches: 1, fog: 0.06 };
+  let mood = { torches: 1, fog: 1 }; // fog: a multiple of the theme's density
 
   // The player's body, seen only by GOD.
   const avatar = new THREE.Group();
@@ -115,7 +118,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const ex = x + di * CELL / 2;
     const ez = z + dj * CELL / 2;
     const alongX = dj !== 0;
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(alongX ? CELL : 0.4, WALL_H, alongX ? 0.4 : CELL), kind === 'sealed' ? mat.sealed : mat.wall);
+    const wall = new THREE.Mesh(cellUv(new THREE.BoxGeometry(alongX ? CELL : 0.4, WALL_H, alongX ? 0.4 : CELL)), kind === 'sealed' ? mat.sealed : mat.wall);
     wall.position.set(ex, WALL_H / 2 - 0.1, ez);
     group.add(wall);
     if (kind === 'potential') {
@@ -135,17 +138,28 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const h = block.h * CELL;
     const cx = (block.i0 + (block.w - 1) / 2) * CELL;
     const cz = (block.j0 + (block.h - 1) / 2) * CELL;
-    const floorMat = mat.floor.clone();
-    floorMat.map = stone.clone();
-    floorMat.map.needsUpdate = true;
-    floorMat.map.repeat.set(block.w, block.h);
-    floorMat.userData.owned = true;
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, h), floorMat);
+    const floor = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.floor);
     floor.position.set(cx, -0.15, cz);
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(w, 0.3, h), mat.ceiling);
-    ceiling.position.set(cx, WALL_H, cz);
-    ceiling.layers.set(2);
-    group.add(floor, ceiling);
+    group.add(floor);
+    if (!theme?.noCeiling) {
+      const ceiling = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.ceiling);
+      ceiling.position.set(cx, WALL_H, cz);
+      ceiling.layers.set(2);
+      group.add(ceiling);
+    }
+    if (theme?.water) {
+      // Ankle-deep water: a glassy sheet whose ripples catch the torches.
+      const water = new THREE.Mesh(cellUv(new THREE.PlaneGeometry(w, h), 1).rotateX(-Math.PI / 2), mat.water);
+      water.position.set(cx, 0.09, cz);
+      water.renderOrder = 1;
+      group.add(water);
+    }
+    if (theme?.embers && block.kind === 'room') {
+      // Sparks drift up from the floor (they share the lava embers' clock).
+      const sparks = emberPoints(emberGeometry(22 * block.w * block.h, w / 2 - 0.3, h / 2 - 0.3), emberMat());
+      sparks.position.set(cx, 0, cz);
+      group.add(sparks);
+    }
 
     const exitAt = new Map(block.exits.map((e) => [`${e.cell[0]},${e.cell[1]},${e.dir}`, e]));
     for (const [i, j] of block.cells) {
@@ -309,6 +323,168 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     wayUpMesh = g;
   }
 
+  // ---- themes: lights, fog, grading and the surface maps ----
+  const loader = new THREE.TextureLoader();
+  const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const texSets = new Map(); // theme id -> { promise, set: { floor, wall } | null }
+  let rippleTex = null;
+  let embersMat = null;
+  const emberMat = () => (embersMat ??= emberMaterial());
+
+  function loadTex(url, srgb) {
+    return new Promise((resolve) => {
+      loader.load(url, (t) => {
+        if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.anisotropy = maxAniso;
+        resolve(t);
+      }, undefined, () => resolve(null)); // missing: the flat fallback colour stays
+    });
+  }
+
+  // A clean black-and-white checker, four squares a side per repeat.
+  function checkerMaps() {
+    const c = document.createElement('canvas');
+    c.width = c.height = 256;
+    const g = c.getContext('2d');
+    for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) {
+      g.fillStyle = (x + y) % 2 ? '#0d0d0f' : '#e9e9ec';
+      g.fillRect(x * 64, y * 64, 64, 64);
+    }
+    const diff = new THREE.CanvasTexture(c);
+    diff.colorSpace = THREE.SRGBColorSpace;
+    diff.wrapS = diff.wrapT = THREE.RepeatWrapping;
+    diff.anisotropy = maxAniso;
+    return { diff, nor: null, rough: null };
+  }
+
+  // A tileable ripple normal map from a few integer-frequency waves.
+  function ripples() {
+    if (rippleTex) return rippleTex;
+    const n = 128;
+    const c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d');
+    const img = g.createImageData(n, n);
+    const waves = [[3, 1, 0.0], [-2, 4, 1.7], [5, -3, 2.9], [1, 6, 4.1], [-6, -2, 5.3]];
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+      let dx = 0;
+      let dy = 0;
+      for (const [fx, fy, ph] of waves) {
+        const a = 2 * Math.PI * (fx * x + fy * y) / n + ph;
+        const amp = 1 / Math.hypot(fx, fy);
+        dx += Math.cos(a) * fx * amp;
+        dy += Math.cos(a) * fy * amp;
+      }
+      const nx = -dx * 0.18;
+      const ny = -dy * 0.18;
+      const nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      const k = (y * n + x) * 4;
+      img.data[k] = (nx / l * 0.5 + 0.5) * 255;
+      img.data[k + 1] = (ny / l * 0.5 + 0.5) * 255;
+      img.data[k + 2] = (nz / l * 0.5 + 0.5) * 255;
+      img.data[k + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    rippleTex = new THREE.CanvasTexture(c);
+    rippleTex.wrapS = rippleTex.wrapT = THREE.RepeatWrapping;
+    rippleTex.repeat.set(1.5, 1.5);
+    return rippleTex;
+  }
+
+  // The theme's floor and wall maps (cached while the theme is current).
+  function loadThemeTextures(t) {
+    const have = texSets.get(t.id);
+    if (have) return have.promise;
+    const paths = texturePaths(t);
+    const surface = (p, look) => {
+      if (!p) return Promise.resolve(look.generated === 'checker' ? checkerMaps() : null);
+      return Promise.all([loadTex(p.diff, true), loadTex(p.nor, false), loadTex(p.rough, false)])
+        .then(([diff, nor, rough]) => (diff ? { diff, nor, rough } : null));
+    };
+    const entry = { promise: null, set: null, dropped: false };
+    entry.promise = Promise.all([surface(paths.floor, t.textures.floor), surface(paths.wall, t.textures.wall)]).then(([floor, wall]) => {
+      entry.set = { floor, wall };
+      if (entry.dropped) disposeSet(entry.set); // the player climbed on while it loaded
+      return entry.set;
+    });
+    texSets.set(t.id, entry);
+    return entry.promise;
+  }
+
+  function disposeSet(set) {
+    for (const maps of [set?.floor, set?.wall]) for (const tex of Object.values(maps ?? {})) tex?.dispose();
+  }
+
+  // Every theme's maps but the current one's go (GPU memory, not just the cache).
+  function dropOtherTextures(keepId) {
+    for (const [id, entry] of texSets) {
+      if (id === keepId) continue;
+      entry.dropped = true;
+      if (entry.set) disposeSet(entry.set);
+      texSets.delete(id);
+    }
+  }
+
+  // Put maps (or null: the flat fallback colour) on one shared surface material.
+  function setSurface(m, look, maps, color = null) {
+    const repeat = CELL / (look.tile ?? CELL);
+    for (const tex of [maps?.diff, maps?.nor, maps?.rough]) if (tex) tex.repeat.set(repeat, repeat);
+    m.map = maps?.diff ?? null;
+    m.normalMap = maps?.nor ?? null;
+    m.roughnessMap = maps?.rough ?? null;
+    m.color.setHex(color ?? (maps ? look.tint : look.fallback));
+    if (maps && color === null) m.color.multiplyScalar(look.gain ?? 1); // lifts a dark map past white
+    m.roughness = look.roughness ?? 1;
+    m.metalness = look.metalness ?? 0;
+    m.normalScale.setScalar(look.normal ?? 1);
+    m.envMap = look.env ? envMap : null;
+    m.envMapIntensity = look.env ?? 0;
+    m.needsUpdate = true;
+  }
+
+  function setGlowBase(material, hex) {
+    const g = glows.find((x) => x.material === material);
+    if (g) g.base.setHex(hex);
+    setGlow(glowOn);
+  }
+
+  // A level's look: call before its blocks are added (ceilings, water and
+  // embers are built per block). Flat fallback colours show at once; the maps
+  // swap in when they have loaded. Returns the loading promise.
+  function applyTheme(t) {
+    const same = theme?.id === t.id;
+    theme = t;
+    scene.fog.color.setHex(t.fog.color);
+    scene.fog.density = t.fog.density * mood.fog;
+    renderer.setClearColor(t.sky ?? t.fog.color);
+    renderer.toneMappingExposure = t.exposure ?? 1.6;
+    hemi.color.setHex(t.hemi.sky);
+    hemi.groundColor.setHex(t.hemi.ground);
+    hemi.intensity = t.hemi.intensity;
+    playerLight.color.setHex(t.lantern ?? 0xffd9a0);
+    setGlowBase(mat.flame, t.flame ?? 0xffa04c);
+    lastPool = 0; // re-colour the torch pool on the next frame
+    post.setGrading({ ...DEFAULT_GRADING, ...(t.grading ?? {}) });
+    if (t.water) {
+      mat.water.normalMap = ripples();
+      mat.water.normalScale.setScalar(0.28);
+      mat.water.needsUpdate = true;
+    }
+    dropOtherTextures(t.id);
+    const ready = texSets.get(t.id)?.set;
+    const show = (set) => {
+      if (theme !== t) return;
+      setSurface(mat.floor, t.textures.floor, set?.floor ?? null);
+      setSurface(mat.wall, t.textures.wall, set?.wall ?? null);
+      // The ceiling is the wall's stone, much darker.
+      setSurface(mat.ceiling, { ...t.textures.wall, env: 0 }, set?.wall ?? null, t.ceiling);
+    };
+    if (!same || !ready) show(ready ?? null);
+    return loadThemeTextures(t).then(show);
+  }
+
   function clearWorld() {
     for (const { group } of blockMeshes.values()) { world.remove(group); disposeGroup(group); }
     blockMeshes.clear();
@@ -335,7 +511,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
 
   function setMood(next) {
     const torches = { dim: 0.45, dark: 0.15, normal: 1 }[next?.torches] ?? mood.torches;
-    const fog = { light: 0.035, normal: 0.06, thick: 0.12 }[next?.fog] ?? mood.fog;
+    const fog = { light: 0.6, normal: 1, thick: 2 }[next?.fog] ?? mood.fog;
     mood = { torches, fog };
   }
 
@@ -391,7 +567,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         wayUpMesh.userData.ring.material.opacity = 0.45 + pulse * 0.45;
       }
     }
-    scene.fog.density += (mood.fog - scene.fog.density) * 0.03;
+    scene.fog.density += (mood.fog * (theme?.fog.density ?? 0.06) - scene.fog.density) * 0.03;
+    if (rippleTex && !reduced) rippleTex.offset.set((now * 0.000021) % 1, (now * 0.000034) % 1);
     if (now - lastPool > 250) {
       lastPool = now;
       const near = [...torchSpots].sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z));
@@ -399,8 +576,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         const spot = near[k];
         if (!spot) { light.userData.base = 0; return; }
         light.position.set(spot.x, spot.y ?? 3, spot.z);
-        light.color.setHex(spot.color ?? TORCH_COLOR);
-        light.userData.base = spot.base ?? 18;
+        light.color.setHex(spot.color ?? theme?.torch ?? TORCH_COLOR);
+        light.userData.base = spot.base ?? theme?.torchBase ?? 18;
         light.userData.fierce = spot.flicker ?? 0;
       });
     }
@@ -490,7 +667,25 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     setGlow(post.quality !== 'low');
   }
 
-  return { render: post.render, post, setQuality, addGlow, envMap, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+}
+
+// Box (or plane, faces = 1) UVs in 3 m cells on every face, so one shared
+// material tiles evenly on blocks of any size and walls aren't stretched.
+// BoxGeometry faces, in order: ±x (u→z, v→y), ±y (u→x, v→z), ±z (u→x, v→y).
+function cellUv(geo, faces = 6) {
+  const p = geo.parameters;
+  const w = p.width ?? 1;
+  const h = p.height ?? 1;
+  const d = p.depth ?? 1;
+  const spans = faces === 1 ? [[w, h]] : [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  const uv = geo.attributes.uv;
+  const per = uv.count / spans.length;
+  for (let n = 0; n < uv.count; n++) {
+    const [su, sv] = spans[Math.floor(n / per)];
+    uv.setXY(n, uv.getX(n) * su / CELL, uv.getY(n) * sv / CELL);
+  }
+  return geo;
 }
 
 function disposeGroup(group) {

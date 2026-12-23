@@ -2,6 +2,7 @@
 // available (a scripted stand-in that follows the same rules, clearly labelled).
 import { pickLayout } from './forks.js';
 import { TRAP_SET_DEFAULT } from './hazards.js';
+import { hazardLevelFor } from './themes.js';
 import { crackFor, STAND_IN_QUIPS } from './lucifer.js';
 
 export const CADENCE = {
@@ -129,7 +130,7 @@ export function standIn(state, rng = Math.random) {
     }
   }
 
-  if (fork) chooseTraps(fork, state.level ?? 1, rng, pick, favouredSide(state.habits));
+  if (fork) chooseTraps(fork, state.level ?? 1, rng, pick, favouredSide(state.habits), state.trap_set);
 
   // Levels 4, 8, 12...: the first look of the level asks the crack question.
   const crack = state.crack_due ? crackFor(state.level) : null;
@@ -166,11 +167,14 @@ function favouredSide(h) {
 // trapped, so the early game stays fair. Harder traps every 4 levels.
 // Habits: on a side-by-side fork the side the player keeps picking is always
 // trapped (below level 5 it is the only trapped road).
-function chooseTraps(fork, lvl, rng, pick, side) {
+// Trap types come from the level's theme (state.trap_set); the full default
+// set only if the state has none.
+function chooseTraps(fork, lvl, rng, pick, side, trapSet) {
+  const set = Array.isArray(trapSet) && trapSet.length ? trapSet : TRAP_SET_DEFAULT;
   const chance = Math.min(0.75, 0.35 + 0.1 * lvl);
   const open = fork.routes.filter((r) => !(lvl <= 2 && r.way_up));
   const trap = (r) => {
-    r.hazard = { type: pick(TRAP_SET_DEFAULT), twist: rng() < 0.5, level: Math.min(3, 1 + Math.floor((lvl - 1) / 4)) };
+    r.hazard = { type: pick(set), twist: rng() < 0.5, level: hazardLevelFor(lvl) };
     r.length = Math.max(3, r.length); // a trap needs a cell to read it and a cell to land
   };
   const favoured = fork.layout === 'side_by_side' && side ? open.find((r) => r.exit.endsWith(side === 'left' ? '.L' : '.R')) : null;

@@ -159,6 +159,19 @@ test('the stand-in puts at most one trap per road, from the trap set, with a san
   }
 });
 
+test("the stand-in picks traps only from the theme's trap set", () => {
+  const level = sample();
+  const set = ['moving_floor', 'dropping_tiles'];
+  const seen = new Set();
+  for (let lvl = 1; lvl <= 12; lvl++) {
+    for (let seed = 1; seed <= 30; seed++) {
+      const plan = standIn(stateAt(level, toCell(0, 0), { level: lvl, theme: 'Flooded Halls', trap_set: set }), mulberry32(seed));
+      for (const r of plan.fork?.routes ?? []) if (r.hazard) { assert.ok(set.includes(r.hazard.type), r.hazard.type); seen.add(r.hazard.type); }
+    }
+  }
+  assert.deepEqual([...seen].sort(), [...set].sort());
+});
+
 test('below level 5 at most one road is trapped; from level 5 both roads may be', () => {
   const level = sample();
   let both = 0;

@@ -4,7 +4,7 @@
 //   low:    plain renderer.render (phones)
 // The grade runs last, on display colours: a split tone (teal shadows, amber
 // highlights), a soft S-curve, vignette, film grain and the damage/freeze
-// smear. setGrading() takes per-theme values (themes, Task 12, will feed it).
+// smear. setGrading() takes per-theme values (render.js applyTheme feeds each level's theme).
 // GOD's capture never comes through here: render.js snaps it directly.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';

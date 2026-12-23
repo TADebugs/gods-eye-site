@@ -7,7 +7,8 @@ import {
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
-import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards, TRAP_SET_DEFAULT } from './hazards.js';
+import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
+import { themeFor } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
 import { readQuality, stepQuality } from './quality.js';
@@ -71,6 +72,7 @@ function tickUi(now) {
 let forceFork = false; // Covenant: after a seal left no way forward, the next look must build
 let forkCells = null; // { cells } snapshot of the open fork's road cells, for removing enemies after a seal
 let shownWayUp = null; // the level.wayUp the green pad is drawn for
+let theme = themeFor(1).theme; // the level's dungeon (themes.js): look and trap set
 
 // Traps: rules in hazards.js (level.hazards), their look in hazard-art.js.
 const hazardArt = createHazardArt(gfx.scene, {
@@ -133,7 +135,7 @@ let dipStartedAt = -Infinity;
 function updateLevelHud() {
   const need = KILLS_TO_CLEAR(run.number);
   const done = run.level?.wayUp ? 'REACH THE GREEN LIGHT' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
-  $('level').textContent = `LEVEL ${run.number} · ${done}`;
+  $('level').textContent = `LEVEL ${run.number} · ${theme.name.toUpperCase()} · ${done}`;
 }
 
 function startLevel(number) {
@@ -148,6 +150,9 @@ function startLevel(number) {
   forkCells = null;
   shownWayUp = null;
   quipper.load(null); // the old level's plan lines don't carry over
+  ({ theme } = themeFor(number));
+  gfx.applyTheme(theme); // before the blocks: ceilings, water and embers are per block
+  document.body.dataset.theme = theme.id;
   run.level = createLevel(number);
   run.level.hazards = [];
   run.level.hazardMem = undefined;
@@ -239,8 +244,8 @@ function godState(now) {
     covenant: { kills_needed: KILLS_TO_CLEAR(run.number), level_cleared: levelCleared(), must_open_way_up: mustOpenWayUp(now) },
     looks_this_level: looksThisLevel,
     fork_open: Boolean(run.level.openFork),
-    theme: null, // themes arrive with Task 12
-    trap_set: TRAP_SET_DEFAULT,
+    theme: theme.name,
+    trap_set: theme.traps,
     events: eventLog.since(lastLookT).slice(-EVENTS_PER_LOOK),
     habits: habits(run.forkLog, eventLog),
     // Levels 4, 8, 12...: the first look of the level carries the crack question.
@@ -426,11 +431,15 @@ function placeRouteTrap(route, isWayUp) {
   route.hazardId = null;
   if (!want?.type) return null;
   if (isWayUp && run.number <= 2) { route.hazard = null; return `${want.type}: dropped, way up on level ${run.number}`; }
-  const h = placeHazard(run.level, blockById(route.corridorId), { type: want.type, twist: Boolean(want.twist), level: want.level }, Math.random, null);
+  // Only the theme's traps exist on this level: anything else becomes one of them.
+  const swapped = theme.traps.includes(want.type) ? null : want.type;
+  if (swapped) want.type = theme.traps[Math.floor(Math.random() * theme.traps.length)];
+  const h = placeHazard(run.level, blockById(route.corridorId), { type: want.type, twist: Boolean(want.twist), level: want.level }, Math.random, theme);
   if (!h) return `${want.type}: refused, corridor too short`;
   route.hazardId = h.id;
-  hazardArt.add(h, null);
-  return h.variant ? `${h.type} (${h.variant})` : h.type;
+  hazardArt.add(h, theme);
+  const note = h.variant ? `${h.type} (${h.variant})` : h.type;
+  return swapped ? `${note}, for ${swapped} (not in the ${theme.name} set)` : note;
 }
 
 // Take the traps of removed blocks out of the rules now, and out of the world
@@ -1058,6 +1067,10 @@ window.__godseye = {
   event: (e) => logEvent(e),
   // Jump straight to level n (e.g. 4 to see the crack line on its first look).
   gotoLevel(n) { startLevel(n); playing = true; },
+  // Climb to the next level now, as if the player stood on the way up (themes cycle per level).
+  ascend: () => ascend(),
+  get theme() { return theme; },
+  gfx,
   // Put a trap in road A's corridor: the open fork's, or a new forced
   // single road (corridor 5 if it fits) from the player's room.
   placeTrap: (type, twist = false, lvl = 1) => placeTrapDebug(type, twist, lvl),
@@ -1100,10 +1113,10 @@ function placeTrapDebug(type, twist, lvl) {
   const corridor = blockById(route.corridorId);
   removeTrapsIn([route.corridorId]);
   route.hazard = { type, twist: Boolean(twist), level: lvl };
-  const h = placeHazard(level, corridor, route.hazard, Math.random, null);
+  const h = placeHazard(level, corridor, route.hazard, Math.random, theme);
   if (!h) { console.warn(`placeTrap: refused (${type} on a corridor of ${corridor.length})`); return null; }
   route.hazardId = h.id;
-  hazardArt.add(h, null);
+  hazardArt.add(h, theme);
   const k = (c) => Math.abs(c[0] - h.entry[0]) + Math.abs(c[1] - h.entry[1]);
   return { id: h.id, type: h.type, variant: h.variant, lvl: h.lvl, dir: h.dir, entry: h.entry, cells: h.cells, ks: h.cells.map(k), corridor: corridor.id, length: corridor.length, road: route.id };
 }

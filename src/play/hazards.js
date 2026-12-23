@@ -9,7 +9,8 @@
 import { CELL, DIRS, findExit, toWorld } from './grid.js';
 
 export const TYPES = ['lava', 'moving_floor', 'spikes', 'saw', 'dropping_tiles', 'vanishing_wall'];
-// The traps GOD picks from until themes (Task 12) give each theme its own set.
+// Every corridor trap: the stand-in's fallback when GOD's state carries no theme
+// trap set (each level's theme, themes.js, names its own).
 export const TRAP_SET_DEFAULT = ['spikes', 'saw', 'lava', 'moving_floor', 'dropping_tiles'];
 
 const HALF = CELL / 2;

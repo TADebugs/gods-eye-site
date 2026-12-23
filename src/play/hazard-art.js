@@ -182,7 +182,7 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
       const tex = chevrons().clone();
       tex.needsUpdate = true;
       tex.repeat.set(1, len / CHEVRON_M);
-      const m = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.4, roughness: 0.7, metalness: 0.2 });
+      const m = new THREE.MeshStandardMaterial({ map: tex, emissiveMap: tex, emissive: 0xffffff, emissiveIntensity: 0.4, roughness: beltRoughness, metalness: 0.2 });
       const g = flat(new THREE.PlaneGeometry(CELL - 0.3, len));
       owned.push(tex, m, g);
       const mesh = place(h, new THREE.Mesh(g, m), (lo + hi) / 2, 0, 0.015, yawOf(back));
@@ -366,9 +366,26 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
 
   const BUILD = { lava, moving_floor: movingFloor, spikes, saw, dropping_tiles: droppingTiles, vanishing_wall: fakeDoorway };
 
-  // theme: unused until themes (Task 12) restyle the traps.
-  function add(h, theme = null) { // eslint-disable-line no-unused-vars
+  // The level's theme restyles the shared trap materials (one theme at a time):
+  // tiles match the floor, Flooded belts are wet, Foundry saw rims run hot.
+  let styled = null;
+  function style(theme) {
+    if (!theme || styled === theme.id) return;
+    styled = theme.id;
+    mat.tile.color.setHex(theme.tile ?? 0x8a7f6c);
+    mat.tile.roughness = theme.id === 'void' ? 0.35 : theme.water ? 0.5 : 1;
+    mat.tile.metalness = theme.id === 'foundry' ? 0.5 : 0;
+    mat.tile.envMap = theme.id === 'void' || theme.id === 'foundry' ? envMap : null;
+    mat.tile.envMapIntensity = 0.3;
+    mat.tile.needsUpdate = true;
+    beltRoughness = theme.water ? 0.18 : 0.7;
+    mat.bladeRim.emissive.setHex(theme.id === 'foundry' ? 0x6a1c04 : 0x000000);
+  }
+  let beltRoughness = 0.7;
+
+  function add(h, theme = null) {
     if (!h || !BUILD[h.type]) return;
+    style(theme);
     if (entries.has(h.id)) drop(h.id);
     const group = new THREE.Group();
     const owned = [];
