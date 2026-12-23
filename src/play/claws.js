@@ -1,8 +1,11 @@
 // Claw marks across the screen and blurred vision when an angel hits you
-// (DOM/SVG over the canvas, not WebGL). White angel: black slashes, 1.5 s.
-// Red angel: bigger red slashes with black cores and edges, 2.2 s. Fades and
-// the blur are driven from the frame loop (update), so they still run when
-// reduced motion turns CSS animation off; reduced motion halves the blur.
+// (the slashes are DOM/SVG over the canvas, not WebGL). White angel: black
+// slashes, 1.5 s, a 4 px blur. Red angel: bigger red slashes with black cores
+// and edges, 2.2 s, a 6 px blur. The blur eases back to sharp over 1 s. It is
+// drawn by the post chain's grade shader (options.shaderBlur(px) returns true
+// when it took it); on Low, with no post chain, the canvas gets a CSS blur.
+// Fades and the blur are driven from the frame loop (update), so they still
+// run when reduced motion turns CSS animation off; reduced motion halves the blur.
 const SVG = 'http://www.w3.org/2000/svg';
 export const CLAW = {
   white: { slashes: [3, 4], lifeMs: 1500, blurPx: 4, size: 46, fill: '#060606', edge: null, core: null },
@@ -16,9 +19,14 @@ function slashPath(y, w, bow, drop) {
   return `M8,${y} Q50,${y - w - bow} 92,${y + drop} Q50,${y + w - bow} 8,${y} Z`;
 }
 
-export function createClaws(layer, canvas, { reduced = () => false, random = Math.random } = {}) {
+export function createClaws(layer, canvas, { reduced = () => false, random = Math.random, shaderBlur = () => false } = {}) {
   let sets = [];
   let blur = null; // { at, px }
+  let cssBlur = ''; // what the canvas's filter was last set to
+  const setBlur = (px) => {
+    const css = !shaderBlur(px) && px > 0 ? `blur(${px.toFixed(2)}px)` : '';
+    if (css !== cssBlur) canvas.style.filter = cssBlur = css;
+  };
 
   function hit(kind, now) {
     const k = CLAW[kind] ?? CLAW.white;
@@ -67,16 +75,15 @@ export function createClaws(layer, canvas, { reduced = () => false, random = Mat
     });
     if (!blur) return;
     const t = (now - blur.at) / BLUR_MS;
-    if (t >= 1) { canvas.style.filter = ''; blur = null; return; }
-    const px = blur.px * (1 - t) * (1 - t); // eases back to sharp
-    canvas.style.filter = `blur(${px.toFixed(2)}px)`;
+    if (t >= 1) { setBlur(0); blur = null; return; }
+    setBlur(blur.px * (1 - t) * (1 - t)); // eases back to sharp
   }
 
   function clear() {
     for (const s of sets) s.el.remove();
     sets = [];
     blur = null;
-    canvas.style.filter = '';
+    setBlur(0);
   }
 
   return { hit, update, clear, get count() { return sets.length; } };

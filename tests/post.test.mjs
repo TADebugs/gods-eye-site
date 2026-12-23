@@ -22,3 +22,19 @@ test('nextPulse: unknown kinds change nothing', () => {
   assert.equal(nextPulse(cur, 'explode', 5000), cur);
   assert.equal(nextPulse(null, 'explode', 5000), null);
 });
+
+test('aoSkips: points, lines, skinned meshes and see-through no-depth meshes sit out the AO normal pass', async () => {
+  const THREE = await import('three');
+  const { aoSkips } = await import('../src/play/post.js');
+  const scene = new THREE.Scene();
+  const solid = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+  const glass = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+  const fade = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ transparent: true })); // still writes depth: AO keeps it
+  const dust = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial());
+  const g = new THREE.Group();
+  g.add(glass, dust);
+  scene.add(solid, fade, g);
+  const out = aoSkips(scene);
+  assert.ok(out.includes(glass) && out.includes(dust));
+  assert.ok(!out.includes(solid) && !out.includes(fade));
+});

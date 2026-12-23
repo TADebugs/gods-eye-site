@@ -11,6 +11,7 @@ const NOISE = /* glsl */ `
   uniform float uTime;
   uniform float uHeat;
   uniform float uGlow;
+  uniform float uOctaves; // 4 on High, 2 on Medium and Low (setLavaDetail)
   varying vec3 vLavaW;
   varying vec2 vLavaFlow;
   float lh(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -23,10 +24,17 @@ const NOISE = /* glsl */ `
     vec2 u = f * f * (3.0 - 2.0 * f);
     return mix(mix(lhw(i), lhw(i + vec2(1.0, 0.0)), u.x), mix(lhw(i + vec2(0.0, 1.0)), lhw(i + vec2(1.0, 1.0)), u.x), u.y);
   }
+  // Fewer octaves drop only the finest grain: the missing octaves' average
+  // (half their weight) stands in for them, so the plates, seams, heat bands
+  // and pools keep their size and spread. (Scaling the sum up instead would
+  // stretch the coarse octaves: more extreme heat, much bigger pools.)
   float lfbm(vec2 p) {
     float a = 0.5, s = 0.0;
-    for (int k = 0; k < 4; k++) { s += a * lnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
-    return s;
+    for (int k = 0; k < 4; k++) {
+      if (float(k) >= uOctaves) break;
+      s += a * lnoise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5;
+    }
+    return s + 0.5 * (0.9375 - (1.0 - 2.0 * a)); // n octaves weigh 1 - 2a of the full 0.9375
   }
   // x: distance to the nearest plate edge (F2 - F1), y: F1.
   vec2 lworley(vec2 p) {
@@ -86,12 +94,17 @@ const t0 = performance.now();
 // read orange, like render.js does for seams and flames (setGlow).
 const uGlow = { value: 1 };
 export function setLavaGlow(on) { uGlow.value = on ? 1 : 0.42; }
+// The noise octaves: a uniform, not a define, so a quality change never
+// recompiles the lava (High 4, Medium and Low 2: about half the noise work).
+const uOctaves = { value: 4 };
+export function setLavaDetail(octaves) { uOctaves.value = octaves; }
 
 // Called as material.onBeforeCompile(...), so `this` is the material.
 function onBeforeCompile(shader) {
   shader.uniforms.uTime = uTime;
   shader.uniforms.uHeat = this.userData.heat;
   shader.uniforms.uGlow = uGlow;
+  shader.uniforms.uOctaves = uOctaves;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nvarying vec3 vLavaW;\nvarying vec2 vLavaFlow;')
     .replace('#include <project_vertex>', `#include <project_vertex>

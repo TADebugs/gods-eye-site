@@ -42,6 +42,7 @@ The angels are one model built in Blender for this site (`tools/build_angel.py`)
 - `api/god.ts`: a Vercel Function calling `anthropic/claude-haiku-5.5` through Vercel AI Gateway (OIDC auth, no keys in the repo) with a Zod-validated structured output. Rate limited per IP.
 - `src/play/god.js`: if the model is unavailable or the run's live-look budget (20) is spent, a rule-based **stand-in GOD** with the same output shape takes over, and the HUD says so. A call gives up after 10 s (the function after 9 s, with no retries), and while the gateway fails the next 1, then 2, then 4 looks don't call it.
 - `src/play/render.js` + `lightpool.js`: the light counts never change during play (a fixed torch pool and a 3-light accent pool that glows borrow from), and what comes and goes is compiled behind the intro, so nothing recompiles shaders mid-game. GOD's capture spreads over frames with an async pixel read.
+- `src/play/quality.js`: auto graphics quality. Desktop starts on Medium (Low on a phone). A rolling monitor watches the whole run: two slow 3 s windows in a row lower the drawing resolution a rung (1.4, 1.2, 1.0, 0.85), and only at the lowest rung the post-processing level; a fast level gets one step back at the next climb. A choice made in HOW TO PLAY holds.
 - `src/play/grid.js`: the level model (3 m cells, exits, collision, line of sight, BFS) and the Covenant checks.
 
 Cost: about $0.0004 per look with Haiku, under one cent per visitor run.

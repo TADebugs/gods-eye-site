@@ -9,7 +9,7 @@ import { CELL, DIRS, isOpen } from './grid.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createPost, DEFAULT_GRADING } from './post.js';
 import { texturePaths, roomProps, propModels } from './themes.js';
-import { emberGeometry, emberMaterial, emberPoints, setLavaGlow } from './lava-art.js';
+import { emberGeometry, emberMaterial, emberPoints, setLavaDetail, setLavaGlow } from './lava-art.js';
 import { ACCENT_SLOTS, assignAccents } from './lightpool.js';
 
 export const WALL_H = 5.4;
@@ -19,16 +19,29 @@ const DUST_MS = 900;
 const UNVEIL_MS = 500; // a hidden door's false wall sinks away
 const ACCENT_MS = 100; // how often the accent pool re-picks who gets its lights
 const ACCENT_FADE_MS = 150; // a light handed to a new glow eases in
+const POOL_FADE_MS = 250; // a torch-pool light moved to a new torch eases in
 const CAPTURE_W = 512;
 const CAPTURE_H = 288;
 const TORCH_COLOR = 0xff9c4c;
 const SHAFT_H = WALL_H - 0.15; // floor to the ceiling's underside
 const SHAFT_TILT = new THREE.Euler(0.07, 0, 0.15); // every shaft leans the same way: one sky
 
+// Point lights the torch pool shades with, per quality. Fixed within a level
+// of quality (three.js keys programs on the count), so it only changes on a
+// quality change, which compiles first (setQuality).
+export const TORCHES = { high: 4, medium: 3, low: 2 };
+const COMPILE_TIMEOUT_MS = 4000; // a warm-up step never holds a quality change longer than this
+const FAR_FOG = 2.2; // the far plane sits where the fog is 99% opaque: 2.2 / density
+const MAX_FAR = 80;
+
 // options.reduced() -> prefers-reduced-motion (post grain and smear hold still).
-export function createRenderer(canvas, { reduced = () => false } = {}) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.4));
+// options.antialias: the canvas's own MSAA. Medium and High draw through the
+// composer's multisampled target, so only a game that starts on Low (a phone)
+// asks for it; Low reached later accepts the aliasing.
+export function createRenderer(canvas, { reduced = () => false, antialias = false } = {}) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias, powerPreference: 'high-performance' });
+  let dpr = Math.min(devicePixelRatio, 1.4); // the game sets it (setPixelRatio) from its quality monitor
+  renderer.setPixelRatio(dpr);
   renderer.setSize(innerWidth, innerHeight);
   renderer.setClearColor(0x040807);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -50,7 +63,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const hemi = new THREE.HemisphereLight(0x9cb5a6, 0x2a2018, 2.6);
   scene.add(hemi);
 
-  const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 80);
+  const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, MAX_FAR);
   camera.rotation.order = 'YXZ';
   camera.layers.enable(2); // ceilings: the player sees them, GOD looks through them
   const godCam = new THREE.PerspectiveCamera(60, CAPTURE_W / CAPTURE_H, 0.1, 80);
@@ -104,6 +117,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     cup: keep(new THREE.CylinderGeometry(0.1, 0.05, 0.12, 10)),
     candle: keep(new THREE.CylinderGeometry(1, 1, 1, 8).translate(0, 0.5, 0)),
     candleFlame: keep(new THREE.SphereGeometry(1, 8, 6)),
+    flame: keep(new THREE.SphereGeometry(0.1, 8, 6)), // every sconce's flame
     coals: keep(new THREE.CircleGeometry(0.27, 18).rotateX(-Math.PI / 2)),
     coalLump: keep(new THREE.DodecahedronGeometry(1, 0)),
     stump: keep(new THREE.CylinderGeometry(0.26, 0.3, 0.5, 14).translate(0, 0.25, 0)),
@@ -126,10 +140,11 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const blockMeshes = new Map(); // block id -> { group, born }
 
   // A small pool of real lights follows the player between torches; every
-  // torch still has a visible flame.
+  // torch still has a visible flame. All TORCHES.high lights exist; a quality
+  // shows its first TORCHES[q] (a hidden light isn't counted or shaded).
   const torchSpots = [];
   let theme = null; // the level's look (themes.js); set by applyTheme
-  const pool = Array.from({ length: 7 }, () => {
+  const pool = Array.from({ length: TORCHES.high }, () => {
     const light = new THREE.PointLight(TORCH_COLOR, 0, 15, 1.6); // a longer, softer reach than physical
     scene.add(light);
     return light;
@@ -161,6 +176,9 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   shadowLight.visible = false;
   scene.add(shadowLight, shadowLight.target);
   let shadowsOn = false;
+  let lightQ = 'low'; // the quality whose light state is in force (applyQuality)
+  let torchCount = TORCHES.low;
+  for (const [k, light] of pool.entries()) light.visible = k < torchCount;
   let mood = { torches: 1, fog: 1 }; // fog: a multiple of the theme's density
 
   // The player's body, seen only by GOD.
@@ -182,41 +200,57 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const disguises = new Map(); // exit id -> { group, sinkFrom }
   const slamming = new Set(); // exit ids whose wall the slab stands in for
 
-  function wallAt(group, i, j, dir, kind) {
+  // A block's stone is a few merged meshes, one per material (walls, sealed
+  // doorways, seams, floor), not one per wall segment: parts collects the
+  // pieces already placed, addParts merges them. Collision never reads meshes
+  // (grid.js), so nothing else needs the pieces apart.
+  const PART_MAT = { wall: () => mat.wall, sealed: () => mat.sealed, seam: () => mat.seam, floor: () => mat.floor };
+  const newParts = () => ({ wall: [], sealed: [], seam: [], floor: [] });
+  const m4 = new THREE.Matrix4();
+  function place(geometry, x, y, z, yaw = 0) {
+    return geometry.applyMatrix4(m4.makeRotationY(yaw).setPosition(x, y, z));
+  }
+  function addParts(group, parts) {
+    for (const [key, list] of Object.entries(parts)) {
+      if (!list.length) continue;
+      const geometry = list.length === 1 ? list[0] : mergeGeometries(list);
+      if (list.length > 1) for (const g of list) g.dispose();
+      const mesh = new THREE.Mesh(geometry, PART_MAT[key]());
+      mesh.receiveShadow = key !== 'seam';
+      group.add(mesh);
+    }
+  }
+
+  function wallParts(parts, i, j, dir, kind) {
     const { x, z } = { x: i * CELL, z: j * CELL };
     const { di, dj } = DIRS[dir];
     const ex = x + di * CELL / 2;
     const ez = z + dj * CELL / 2;
     const alongX = dj !== 0;
-    const wall = new THREE.Mesh(cellUv(new THREE.BoxGeometry(alongX ? CELL : 0.4, WALL_H, alongX ? 0.4 : CELL)), kind === 'sealed' ? mat.sealed : mat.wall);
-    wall.position.set(ex, WALL_H / 2 - 0.1, ez);
-    wall.receiveShadow = true;
-    group.add(wall);
+    parts[kind === 'sealed' ? 'sealed' : 'wall'].push(place(cellUv(new THREE.BoxGeometry(alongX ? CELL : 0.4, WALL_H, alongX ? 0.4 : CELL)), ex, WALL_H / 2 - 0.1, ez));
     if (kind === 'potential') {
       // A golden seam: GOD could open the wall here.
-      const arch = new THREE.Mesh(new THREE.TorusGeometry(1.05, 0.04, 6, 28, Math.PI), mat.seam);
-      arch.position.set(ex - di * 0.22, 2.3, ez - dj * 0.22);
-      if (!alongX) arch.rotation.y = Math.PI / 2;
-      const sill = new THREE.Mesh(new THREE.BoxGeometry(alongX ? 2.1 : 0.05, 0.04, alongX ? 0.05 : 2.1), mat.seam);
-      sill.position.set(ex - di * 0.22, 0.05, ez - dj * 0.22);
-      group.add(arch, sill);
+      parts.seam.push(place(new THREE.TorusGeometry(1.05, 0.04, 6, 28, Math.PI), ex - di * 0.22, 2.3, ez - dj * 0.22, alongX ? 0 : Math.PI / 2));
+      parts.seam.push(place(new THREE.BoxGeometry(alongX ? 2.1 : 0.05, 0.04, alongX ? 0.05 : 2.1), ex - di * 0.22, 0.05, ez - dj * 0.22));
     }
+  }
+  // One wall on its own (a slamming slab, a hidden door's false wall).
+  function wallAt(group, i, j, dir, kind) {
+    const parts = newParts();
+    wallParts(parts, i, j, dir, kind);
+    addParts(group, parts);
   }
 
   function buildBlockGroup(level, block) {
     const group = new THREE.Group();
+    const parts = newParts();
     const w = block.w * CELL;
     const h = block.h * CELL;
     const cx = (block.i0 + (block.w - 1) / 2) * CELL;
     const cz = (block.j0 + (block.h - 1) / 2) * CELL;
     const holes = floorHoles.get(block.id);
-    if (holes?.length) floorAround(group, block, holes);
-    else {
-      const floor = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.floor);
-      floor.position.set(cx, -0.15, cz);
-      floor.receiveShadow = true;
-      group.add(floor);
-    }
+    if (holes?.length) floorAround(parts, block, holes);
+    else parts.floor.push(place(cellUv(new THREE.BoxGeometry(w, 0.3, h)), cx, -0.15, cz));
     if (!theme?.noCeiling) {
       const ceiling = new THREE.Mesh(cellUv(new THREE.BoxGeometry(w, 0.3, h)), mat.ceiling);
       ceiling.position.set(cx, WALL_H, cz);
@@ -252,9 +286,10 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         const exit = exitAt.get(`${i},${j},${dir}`);
         if (exit && slamming.has(exit.id)) continue;
         if (!exit && sealedFrom.has(`${i},${j},${dir}`)) continue;
-        wallAt(group, i, j, dir, exit ? exit.state : 'wall');
+        wallParts(parts, i, j, dir, exit ? exit.state : 'wall');
       }
     }
+    addParts(group, parts);
     // Torches on iron sconces: two per room, one per corridor, always on solid wall.
     for (const m of torchMounts(level, block)) {
       const yaw = Math.atan2(m.nx, m.nz);
@@ -267,7 +302,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       at(new THREE.Mesh(geo.plate, iron), 0.025, 2.78);
       at(new THREE.Mesh(geo.arm, iron), 0.17, 2.8);
       at(new THREE.Mesh(geo.cup, iron), 0.3, 2.88);
-      at(new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), mat.flame), 0.3, 3.02).scale.set(0.85, 1.45, 0.85);
+      at(new THREE.Mesh(geo.flame, mat.flame), 0.3, 3.02).scale.set(0.85, 1.45, 0.85);
       // The light itself sits a little further out than the flame, so the wall
       // behind it is lit warmly rather than burnt white, and (for a torch near a
       // corner) up to 0.7 m toward the wall's middle, so the wall round the
@@ -453,18 +488,17 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const waterCuts = new Map(); // block id -> Set of "i,j"
   function addWater(group, block) {
     const cut = waterCuts.get(block.id);
-    const sheet = (x, z, w, h) => {
-      const water = new THREE.Mesh(cellUv(new THREE.PlaneGeometry(w, h), 1).rotateX(-Math.PI / 2), mat.water);
-      water.position.set(x, 0.09, z);
-      water.renderOrder = 1;
-      water.userData.water = true;
-      group.add(water);
-    };
-    if (!cut) {
-      sheet((block.i0 + (block.w - 1) / 2) * CELL, (block.j0 + (block.h - 1) / 2) * CELL, block.w * CELL, block.h * CELL);
-      return;
-    }
-    for (const [i, j] of block.cells) if (!cut.has(`${i},${j}`)) sheet(i * CELL, j * CELL, CELL, CELL);
+    const sheets = [];
+    const sheet = (x, z, w, h) => sheets.push(place(cellUv(new THREE.PlaneGeometry(w, h), 1).rotateX(-Math.PI / 2), x, 0.09, z));
+    if (!cut) sheet((block.i0 + (block.w - 1) / 2) * CELL, (block.j0 + (block.h - 1) / 2) * CELL, block.w * CELL, block.h * CELL);
+    else for (const [i, j] of block.cells) if (!cut.has(`${i},${j}`)) sheet(i * CELL, j * CELL, CELL, CELL);
+    if (!sheets.length) return;
+    // The cells left wet are one mesh (one draw), however many a trap cut out.
+    const water = new THREE.Mesh(sheets.length === 1 ? sheets[0] : mergeGeometries(sheets), mat.water);
+    if (sheets.length > 1) for (const g of sheets) g.dispose();
+    water.renderOrder = 1;
+    water.userData.water = true;
+    group.add(water);
   }
 
   function cutWater(blockId, cells) {
@@ -483,13 +517,10 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // The cell is floored round a square hole of side 2*half; the top faces keep
   // the floor's world-frame UVs (floorUv), so the pattern runs on unbroken.
   const floorHoles = new Map();
-  function floorAround(group, block, holes) {
+  function floorAround(parts, block, holes) {
     const piece = (x0, x1, z0, z1) => {
       if (x1 - x0 < 1e-3 || z1 - z0 < 1e-3) return;
-      const m = new THREE.Mesh(topUv(cellUv(new THREE.BoxGeometry(x1 - x0, 0.3, z1 - z0)), (x0 + x1) / 2, (z0 + z1) / 2), mat.floor);
-      m.position.set((x0 + x1) / 2, -0.15, (z0 + z1) / 2);
-      m.receiveShadow = true;
-      group.add(m);
+      parts.floor.push(place(topUv(cellUv(new THREE.BoxGeometry(x1 - x0, 0.3, z1 - z0)), (x0 + x1) / 2, (z0 + z1) / 2), (x0 + x1) / 2, -0.15, (z0 + z1) / 2));
     };
     const H = CELL / 2;
     for (const [i, j] of block.cells) {
@@ -1000,7 +1031,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
 
   let lastPool = 0;
   function update(now, player, reduced) {
-    for (const [id, entry] of [...blockMeshes]) if (entry.removeAt !== undefined && now >= entry.removeAt) dropBlock(id);
+    for (const [id, entry] of blockMeshes) if (entry.removeAt !== undefined && now >= entry.removeAt) dropBlock(id); // deleting the current entry is safe in a Map walk
     for (const s of [...slams]) {
       const t = Math.min(1, (now - s.born) / SLAM_MS);
       s.slab.position.y = WALL_H * (1 - t * t); // falls, accelerating
@@ -1056,20 +1087,36 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       }
     }
     scene.fog.density += (mood.fog * (theme?.fog.density ?? 0.06) - scene.fog.density) * 0.03;
+    // Nothing past 99% fog is drawn (it would be fog-coloured anyway).
+    const far = Math.min(MAX_FAR, FAR_FOG / scene.fog.density);
+    if (Math.abs(camera.far - far) > 0.25) {
+      camera.far = far;
+      camera.updateProjectionMatrix();
+    }
     if (rippleTex && !reduced) rippleTex.offset.set((now * 0.000021) % 1, (now * 0.000034) % 1);
     if (now - lastPool > 250) {
       lastPool = now;
-      // Torches (and hazard lights) take the pool first; a candle cluster or
-      // brazier gets a light only from the slots left once every torch within
-      // reach has one.
+      // The nearest lights take the pool (Medium has 3, so each counts). A
+      // candle cluster or brazier counts as half again as far as it is
+      // (torches light more), and only within 12 m; one behind the player as
+      // a third further (the brazier in view beats the one at their back);
+      // a light already held as a sixth nearer, so a small turn or step
+      // doesn't swap two near-equals back and forth. A newly placed light
+      // eases in (POOL_FADE_MS).
+      const fx = -Math.sin(player.yaw);
+      const fz = -Math.cos(player.yaw);
+      const held = new Set(pool.map((l) => l.userData.spot));
       const dist = (a) => Math.hypot(a.x - player.x, a.z - player.z);
-      const byDist = (a, b) => dist(a) - dist(b);
-      const torches = torchSpots.filter((t) => !t.minor).sort(byDist);
-      const reach = torches.filter((t) => dist(t) < 16);
-      const minor = torchSpots.filter((t) => t.minor && dist(t) < 12).sort(byDist);
-      const near = [...reach, ...minor, ...torches.slice(reach.length)];
+      const rank = (a) => dist(a) * (a.minor ? 1.5 : 1) * ((a.x - player.x) * fx + (a.z - player.z) * fz < 0 ? 1.3 : 1) * (held.has(a) ? 0.85 : 1);
+      const ranks = new Map(torchSpots.filter((t) => !t.minor || dist(t) < 12).map((t) => [t, rank(t)]));
+      const chosen = new Set([...ranks.keys()].sort((a, b) => ranks.get(a) - ranks.get(b)).slice(0, torchCount)); // the quality's share
+      // A light keeps its torch while it stays chosen; the rest move to the newcomers.
+      const free = [...chosen].filter((t) => !pool.some((l, k) => k < torchCount && l.userData.spot === t));
       pool.forEach((light, k) => {
-        const spot = near[k];
+        const keep = k < torchCount && chosen.has(light.userData.spot);
+        const spot = keep ? light.userData.spot : (k < torchCount ? free.shift() ?? null : null);
+        if (spot !== light.userData.spot) light.userData.since = now;
+        light.userData.spot = spot;
         if (!spot) { light.userData.base = 0; return; }
         light.position.set(spot.x, spot.y ?? 3, spot.z);
         light.color.setHex(spot.color ?? theme?.torch ?? TORCH_COLOR);
@@ -1083,7 +1130,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       if (!base) { light.intensity = 0; return; }
       // Lava light breathes and gutters on top of the torches' slow sway.
       const fierce = reduced ? 0 : light.userData.fierce * (0.5 * Math.sin(now * 0.0113 + k) + 0.3 * Math.sin(now * 0.0271 + k * 3) + 0.2 * Math.sin(now * 0.0047));
-      light.intensity = Math.max(0, base * mood.torches + flicker * Math.sin(k + now * 0.007) + fierce);
+      const fade = Math.min(1, (now - (light.userData.since ?? 0)) / POOL_FADE_MS);
+      light.intensity = Math.max(0, base * mood.torches + flicker * Math.sin(k + now * 0.007) + fierce) * fade;
     });
     playerLight.position.set(player.x, 2.2, player.z);
     const lantern = 4 + 7 * mood.torches;
@@ -1233,46 +1281,121 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   function resize() {
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.4));
+    renderer.setPixelRatio(dpr);
     renderer.setSize(innerWidth, innerHeight);
     post.resize(innerWidth, innerHeight);
+  }
+
+  // The drawing resolution (the quality monitor's ladder in quality.js): a
+  // resize of the canvas and the post targets, never a shader compile.
+  function setPixelRatio(next) {
+    if (!(next > 0) || Math.abs(next - dpr) < 1e-3) return;
+    dpr = next;
+    resize();
   }
 
   // The player's view, through post-processing at the current quality.
   const post = createPost(renderer, scene, camera, { reduced });
 
+  // What the GPU spent drawing the player's view (post chain included), from
+  // EXT_disjoint_timer_query_webgl2 where the browser has it (null otherwise).
+  // A query is read back a few frames later, never waited on.
+  const gl = renderer.getContext();
+  const timer = gl.getExtension?.('EXT_disjoint_timer_query_webgl2') ?? null;
+  const inFlight = [];
+  let gpuLast = null;
+  function render() {
+    if (!timer) { post.render(); return; }
+    while (inFlight.length && gl.getQueryParameter(inFlight[0], gl.QUERY_RESULT_AVAILABLE)) {
+      const q = inFlight.shift();
+      const ns = gl.getQueryParameter(q, gl.QUERY_RESULT);
+      if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) gpuLast = ns / 1e6;
+      gl.deleteQuery(q);
+    }
+    if (inFlight.length >= 4) { post.render(); return; } // the GPU is far behind: skip timing this one
+    const q = gl.createQuery();
+    gl.beginQuery(timer.TIME_ELAPSED_EXT, q);
+    try { post.render(); } finally {
+      gl.endQuery(timer.TIME_ELAPSED_EXT);
+      inFlight.push(q);
+    }
+  }
+
   // ---- shader warm-up ----
   // three.js compiles a program the first time a material draws under a new
   // light state (the count of each light type, shadows) or to a new kind of
   // target (the canvas on low; linear targets for the composer and the
-  // capture). The pools keep the light counts fixed, which leaves:
-  // - quality changes, which switch the shadow spot on or off: setQuality
-  //   compiles the scene for the new state first and switches once it's ready;
+  // capture). The pools keep the light counts fixed within a quality, which leaves:
+  // - quality changes (the torch pool's size, the shadow spot on High):
+  //   setQuality compiles the scene for the new state first and switches once
+  //   it's ready;
   // - what comes and goes (angels, the fox, pickups, the way up, the decoy,
-  //   slam dust): warm(samples) compiles one of each for both shadow states
-  //   and both targets, draws them once offscreen for the shadow and AO passes,
-  //   and keeps them (never disposed), so their programs are never freed.
+  //   slam dust): warm(samples) compiles one of each for every quality's
+  //   state and target, one state per idle slice, draws them once offscreen
+  //   for the shadow and AO passes, and keeps them (never disposed), so their
+  //   programs are never freed.
   const kept = [];
   let warmed = false;
-  function lightState(shadows) {
+  function lightState(q) {
+    const shadows = q === 'high';
     shadowLight.visible = shadows;
     shadowLight.castShadow = shadows;
+    const n = TORCHES[q] ?? TORCHES.low;
+    for (const [k, light] of pool.entries()) light.visible = k < n;
   }
-  // Starts compiling the scene for each [shadows, target] state; resolves when ready.
+  // Resolves once every material compiled for this state is ready to draw.
+  // three's compileAsync polls each material's program, and throws inside its
+  // timer (so it never resolves) when one is disposed meanwhile (an angel
+  // removed mid-compile): here a material with no program left is simply
+  // dropped, and the wait gives up after COMPILE_TIMEOUT_MS (a slow driver
+  // then compiles on first draw, as it would have anyway).
+  function compileReady(materials) {
+    const pending = new Set(materials);
+    const started = performance.now();
+    return new Promise((resolve) => {
+      const check = () => {
+        for (const m of pending) {
+          const program = renderer.properties.get(m).currentProgram;
+          if (!program || program.isReady()) pending.delete(m);
+        }
+        if (!pending.size || performance.now() - started > COMPILE_TIMEOUT_MS) resolve();
+        else setTimeout(check, 10);
+      };
+      check();
+    });
+  }
+  // Starts compiling the scene for each [quality, target] state; resolves when ready.
   function compileStates(states) {
     const prev = renderer.getRenderTarget();
     const jobs = [];
     try {
-      for (const [shadows, rt] of states) {
-        lightState(shadows);
+      for (const [q, rt] of states) {
+        lightState(q);
         renderer.setRenderTarget(rt);
-        jobs.push(renderer.compileAsync(scene, camera));
+        jobs.push(compileReady(renderer.compile(scene, camera)));
       }
     } finally {
-      lightState(shadowsOn);
+      lightState(lightQ);
       renderer.setRenderTarget(prev);
     }
     return Promise.all(jobs);
+  }
+  // Every state play can draw in: each quality into a linear target (the
+  // composer on High and Medium, GOD's capture on all three) and Low to the canvas.
+  const STATES = [['high', target], ['medium', target], ['low', target], ['low', null]];
+  const statesFor = (q) => STATES.filter(([s]) => s === q);
+  // One state compiled with the kept samples in the scene; never throws.
+  async function compileWithKept(state) {
+    for (const g of kept) scene.add(g);
+    let ready;
+    try {
+      ready = compileStates([state]);
+    } catch (err) {
+      console.warn('shader warm-up step failed', err);
+    } finally {
+      for (const g of kept) scene.remove(g); // compiling goes on without them; frames meanwhile don't draw them
+    }
+    await ready;
   }
 
   async function warm(samples = []) {
@@ -1285,14 +1408,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     group.add(...all);
     group.position.set(0, -200, 0);
     kept.push(group);
-    scene.add(group);
-    let ready;
-    try {
-      ready = compileStates(STATES);
-    } finally {
-      scene.remove(group); // compiling goes on without it; frames meanwhile don't draw it
+    // One state per idle slice, like rewarm: no single long task behind the intro.
+    for (const state of STATES) {
+      await idle();
+      await compileWithKept(state);
     }
-    await ready;
+    await idle();
     // The shadow map and GTAO's normal pass draw with their own materials
     // (variants for skinned and morphing meshes): one offscreen draw each, on
     // High's light state. A frame can't land between here and the restore.
@@ -1303,7 +1424,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const spot = { at: shadowLight.position.clone(), aim: shadowLight.target.position.clone(), intensity: shadowLight.intensity };
     scene.add(group);
     try {
-      lightState(true);
+      lightState('high');
       shadowLight.position.set(0, -192, 0);
       shadowLight.target.position.set(0, -200, 0);
       shadowLight.target.updateMatrixWorld();
@@ -1314,6 +1435,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         scene.overrideMaterial = ao.normalMaterial;
         renderer.render(scene, cam);
       }
+    } catch (err) {
+      console.warn('shader warm-up draw failed', err);
     } finally {
       scene.overrideMaterial = null;
       scene.remove(group);
@@ -1321,7 +1444,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       shadowLight.position.copy(spot.at);
       shadowLight.target.position.copy(spot.aim);
       shadowLight.intensity = spot.intensity;
-      lightState(shadowsOn);
+      lightState(lightQ);
       if (!shadowsOn) {
         shadowLight.shadow.map?.dispose();
         shadowLight.shadow.map = null;
@@ -1333,7 +1456,6 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // A theme change (its environment, its maps) or a prop landing means new
   // variants: recompile the scene and the kept samples for every state, one
   // state per idle slice. A newer call takes over from an older one.
-  const STATES = [[true, null], [true, target], [false, null], [false, target]];
   let rewarmJob = 0;
   async function rewarm() {
     if (!warmed) return;
@@ -1341,25 +1463,23 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     for (const state of STATES) {
       await idle();
       if (job !== rewarmJob) return;
-      for (const g of kept) scene.add(g);
-      let ready;
-      try {
-        ready = compileStates([state]);
-      } finally {
-        for (const g of kept) scene.remove(g);
-      }
-      await ready;
+      await compileWithKept(state);
     }
   }
 
   let qualityJob = 0;
   // After the first warm-up, a change waits for its shaders (compiled in
-  // parallel while the old quality keeps drawing), then switches. Resolves to
-  // the quality in force.
+  // parallel while the old quality keeps drawing; at most COMPILE_TIMEOUT_MS,
+  // and a failed compile doesn't stop it), then switches. Resolves to the
+  // quality in force.
   async function setQuality(q) {
     const job = ++qualityJob;
-    if (warmed && ['high', 'medium', 'low'].includes(q)) {
-      await compileStates([[q === 'high', q === 'low' ? null : target]]);
+    if (warmed && TORCHES[q] !== undefined) {
+      try {
+        await compileStates(statesFor(q));
+      } catch (err) {
+        console.warn('compiling for the new quality failed; switching anyway', err);
+      }
       if (job !== qualityJob) return post.quality; // a newer change won
     }
     applyQuality(q);
@@ -1369,9 +1489,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   function applyQuality(q) {
     post.setQuality(q);
     setGlow(post.quality !== 'low');
+    setLavaDetail(post.quality === 'high' ? 4 : 2);
+    lightQ = post.quality;
+    torchCount = TORCHES[lightQ];
+    lightState(lightQ);
+    lastPool = 0; // re-pick the torch pool for its new size on the next frame
     shadowsOn = post.quality === 'high';
-    shadowLight.visible = shadowsOn;
-    shadowLight.castShadow = shadowsOn;
     if (!shadowsOn) {
       shadowLight.intensity = 0;
       shadowLight.shadow.map?.dispose(); // give back its render target until High returns
@@ -1379,7 +1502,13 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
   }
 
-  return { render: post.render, post, setQuality, warm, accents, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  return {
+    render, post, setQuality, setPixelRatio, warm, accents, addGlow, envMap, applyTheme, loadThemeTextures, cutWater,
+    surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; },
+    renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches,
+    get gpuMs() { return gpuLast; }, // the last measured GPU time of a frame (ms), or null
+    get dpr() { return dpr; },
+  };
 }
 
 // Box (or plane, faces = 1) UVs in 3 m cells on every face, so one shared

@@ -14,7 +14,7 @@ import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
 import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, placeBooby, removeBoobiesIn, shiftBoobies, stepBooby } from './booby.js';
 import { createBoobyArt } from './booby-art.js';
-import { readQuality, stepQuality } from './quality.js';
+import { createMonitor, monitorFrame, monitorLevelChange, monitorReset, MONITOR, readQuality } from './quality.js';
 import { createClaws } from './claws.js';
 import { clampLook, joystickVector, keyFromCode, slideOutOfCircle, smoothVel } from './input.js';
 
@@ -29,9 +29,17 @@ const HESITATE_QUIP_MS = 12000; // Lucifer asks about the wait halfway to GOD's 
 const QUIP_MS = 5000; // how long a quip stays on screen
 const EVENTS_PER_LOOK = 12; // GOD is told at most this many events since his last look
 
+// Where graphics quality starts (a stored choice, else Low on a touch-only
+// device, Medium elsewhere). Only a game that starts on Low draws straight to
+// the canvas, so only it asks the canvas for MSAA (render.js createRenderer).
+const QUALITY_KEY = 'godseye-quality';
+const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+const startQuality = touchOnly ? 'low' : 'medium';
+const storedQuality = readQuality(localStorage.getItem(QUALITY_KEY));
+
 let gfx;
 try {
-  gfx = createRenderer($('view'), { reduced: () => reducedQuery.matches });
+  gfx = createRenderer($('view'), { reduced: () => reducedQuery.matches, antialias: (storedQuality ?? startQuality) === 'low' });
 } catch (error) {
   $('fallback').hidden = false;
   console.error('3D could not start', error);
@@ -79,7 +87,9 @@ const later = (fn, ms) => setTimeout(scheduleForLevel(levelEpoch, fn), ms);
 const uiTimers = new Map(); // key -> { at, fn }
 function uiAfter(key, ms, fn) { uiTimers.set(key, { at: performance.now() + ms, fn }); }
 function tickUi(now) {
-  for (const [key, t] of [...uiTimers]) {
+  // A Map walk survives deleting the current entry, and a timer set by fn
+  // lands at the end with a later time: no copy of the map every frame.
+  for (const [key, t] of uiTimers) {
     if (now < t.at) continue;
     uiTimers.delete(key);
     t.fn();
@@ -113,7 +123,8 @@ let fling = null; // { x, z, left } metres of a spring's throw still to travel
 let shakeUntil = 0; // a ceiling slab landing shakes the camera
 
 // Angel hits rake the screen and blur the view (claws.js).
-const claws = createClaws($('fx-claws'), $('view'), { reduced: () => reducedQuery.matches });
+// The blur is the grade shader's on Medium and High (post.setBlur), a CSS blur on Low.
+const claws = createClaws($('fx-claws'), $('view'), { reduced: () => reducedQuery.matches, shaderBlur: (px) => gfx.post.setBlur(px) });
 
 const enemies = createEnemies(gfx.scene, {
   accents: gfx.accents, // glows ask the fixed accent pool for a light (render.js)
@@ -235,6 +246,7 @@ function startLevel(number) {
   updateLevelHud();
   run.highest = Math.max(run.highest, number);
   drawMap(true);
+  monitorReset(monitor, now); // a new level's first frames (theme maps uploading) aren't its pace
 }
 
 function startRun() {
@@ -267,6 +279,8 @@ function die() {
 function ascend() {
   playing = false;
   $('fx-look').classList.add('on');
+  // Behind the climb's fade: the one moment auto quality may step back up.
+  if (!quality.chosen) applyStep(monitorLevelChange(monitor));
   toast(`YOU CLIMB TO LEVEL ${run.number + 1}`, false, 1500);
   later(() => {
     startLevel(run.number + 1);
@@ -336,9 +350,9 @@ async function look(now, reason) {
   const prev = run.looks[run.looks.length - 1];
   if (prev && !prev.outcome) prev.outcome = outcomeSince(prev);
   $('eye').classList.add('looking');
-  $('eye').classList.remove('closed');
-  $('eye-label').textContent = 'GOD IS LOOKING';
-  $('eye-sub').textContent = reason === 'edge' ? 'you stood at the edge' : 'through your eyes, and his';
+  hudClass('eye', 'closed', false);
+  hudText('eye-label', 'GOD IS LOOKING');
+  hudText('eye-sub', reason === 'edge' ? 'you stood at the edge' : 'through your eyes, and his');
   $('fx-look').classList.add('on');
   const epoch = levelEpoch.value;
   // A plan made for another level (the player climbed while GOD looked or
@@ -371,7 +385,14 @@ async function look(now, reason) {
   const underLimit = run.liveLooks < CADENCE.liveLooksPerRun;
   const live = Boolean(views) && underLimit && breaker.allowed;
   const pausesAt = pauses;
-  const plan = await askGod({ views, state, history: history(), live, reason: !views ? 'no_capture' : underLimit ? 'backoff' : 'look_limit' });
+  const ask = { views, state, history: history(), live, reason: !views ? 'no_capture' : underLimit ? 'backoff' : 'look_limit' };
+  let plan;
+  try {
+    plan = await askGod(ask);
+  } catch (err) { // askGod answers every failure itself; this is the last line, so `looking` can't stick
+    console.warn('GOD could not be asked; the stand-in plans this look', err);
+    plan = await askGod({ ...ask, live: false, reason: 'offline' });
+  }
   if (plan.source === 'live') {
     run.liveLooks++;
     console.info('GOD look tokens', plan.usage ?? plan.tokens ?? null);
@@ -410,7 +431,7 @@ async function look(now, reason) {
   else setText('lucifer', plan.lucifer_question, 9000);
   quietUntil = performance.now() + (state.crack_due ? 9000 : 4000);
   $('eye').classList.remove('looking');
-  $('eye-label').textContent = plan.source === 'live' ? 'GOD HAS DECIDED' : 'GOD HAS DECIDED · STAND-IN';
+  hudText('eye-label', plan.source === 'live' ? 'GOD HAS DECIDED' : 'GOD HAS DECIDED · STAND-IN');
   drawMap(true);
   nextLookAt = performance.now() + CADENCE.everyMs;
   looking = false;
@@ -734,9 +755,9 @@ function tickGod(now) {
   if (due || edge) look(now, edge && !due ? 'edge' : 'rhythm');
   else {
     const s = Math.max(0, Math.ceil((nextLookAt - now) / 1000));
-    $('eye-label').textContent = s <= 3 ? 'THE EYE IS OPENING' : 'GOD IS WATCHING';
-    $('eye-sub').textContent = nearExit ? 'stay at the seam and he will look' : `looks in ${s}s`;
-    $('eye').classList.toggle('closed', s > 3);
+    hudText('eye-label', s <= 3 ? 'THE EYE IS OPENING' : 'GOD IS WATCHING');
+    hudText('eye-sub', nearExit ? 'stay at the seam and he will look' : `looks in ${s}s`);
+    hudClass('eye', 'closed', s > 3);
   }
   for (const p of [...pending]) {
     if (now < p.at) continue;
@@ -1132,6 +1153,21 @@ function quip(key) {
 }
 
 // ---------- HUD ----------
+// Per-frame HUD writes go through these: the DOM is touched only on a change
+// (setting textContent replaces the text node even when it's the same string).
+const hudLast = new Map();
+function hudText(id, text) {
+  if (hudLast.get(id) === text) return;
+  hudLast.set(id, text);
+  $(id).textContent = text;
+}
+function hudClass(id, cls, on) {
+  const k = `${id}.${cls}`;
+  if (hudLast.get(k) === on) return;
+  hudLast.set(k, on);
+  $(id).classList.toggle(cls, on);
+}
+
 function setText(id, text, ms) {
   const el = $(id);
   uiTimers.delete(`text:${id}`);
@@ -1201,25 +1237,69 @@ function drawLevelInto(svg, level, now, withLive) {
   }
 }
 
+// The minimap: the player and enemy dots move 10 times a second, in place
+// (pooled circles, cached element refs). The level is redrawn only when it
+// changed: drawMap(true) where the game changes it, a cheap signature of what
+// the map shows (a missed case), and when a new block's highlight runs out.
+const MAP_MS = 100;
 let mapDirty = true;
+let mapAt = -Infinity;
+let mapSig = '';
+let mapFreshUntil = Infinity;
+let mapRefs = null; // { player, layer, dots: [{ el, cx, cy, cls, on }], transform }
 function drawMap(force) {
   if (force) mapDirty = true;
 }
+function mapSignature(level) {
+  let s = `${level.blocks.length}|${level.wayUp ? `${level.wayUp.i},${level.wayUp.j}` : '-'}|`;
+  for (const b of level.blocks) for (const e of b.exits) s += e.state[0] + (e.hidden ? 'h' : '');
+  for (const b of level.boobies ?? []) if (b.type === 'decoy_up') s += b.state.fired ? 'F' : 'u';
+  return s;
+}
+function setAttr(el, name, value, have) {
+  if (have === value) return value;
+  el.setAttribute(name, value);
+  return value;
+}
 function updateMap(now) {
-  const svg = $('minimap');
-  if (mapDirty || now % 1000 < 20) {
-    drawLevelInto(svg, run.level, now, true);
-    const count = run.level.blocks.length - unfoundBlocks(run.level).size;
-    $('map-count').textContent = `${count} BLOCK${count === 1 ? '' : 'S'}`;
+  if (!mapDirty && now - mapAt < MAP_MS) return;
+  mapAt = now;
+  const level = run.level;
+  const sig = mapSignature(level);
+  if (sig !== mapSig || now >= mapFreshUntil) mapDirty = true;
+  if (mapDirty) {
+    const svg = $('minimap');
+    drawLevelInto(svg, level, now, true);
+    const count = level.blocks.length - unfoundBlocks(level).size;
+    hudText('map-count', `${count} BLOCK${count === 1 ? '' : 'S'}`);
+    mapSig = sig;
+    mapFreshUntil = Math.min(Infinity, ...level.blocks.map((b) => b.bornAt + 2500).filter((t) => t > now));
+    mapRefs = { player: svg.querySelector('#m-player'), layer: svg.querySelector('#m-enemies'), dots: [], transform: null };
     mapDirty = false;
   }
-  const p = svg.querySelector('#m-player');
-  if (p) p.setAttribute('transform', `translate(${player.x / CELL} ${player.z / CELL}) rotate(${(-player.yaw * 180) / Math.PI})`);
-  const layer = svg.querySelector('#m-enemies');
-  if (layer) {
-    const skip = unfoundBlocks(run.level);
-    const shown = skip.size ? enemies.list.filter((e) => !skip.has(blockAt(run.level, ...toCell(e.x, e.z)))) : enemies.list;
-    layer.replaceChildren(...shown.map((e) => svgEl('circle', { cx: e.x / CELL, cy: e.z / CELL, r: 0.28, class: e.type === 'fox' ? 'm-fox' : 'm-enemy' })));
+  const refs = mapRefs;
+  if (!refs?.player || !refs.layer) return;
+  const r2 = (v) => Math.round(v * 100) / 100;
+  refs.transform = setAttr(refs.player, 'transform', `translate(${r2(player.x / CELL)} ${r2(player.z / CELL)}) rotate(${Math.round((-player.yaw * 180) / Math.PI)})`, refs.transform);
+  const skip = unfoundBlocks(level);
+  let n = 0;
+  for (const e of enemies.list) {
+    if (skip.size && skip.has(blockAt(level, ...toCell(e.x, e.z)))) continue;
+    let dot = refs.dots[n];
+    if (!dot) {
+      dot = { el: svgEl('circle', { r: 0.28 }), cx: null, cy: null, cls: null, on: true };
+      refs.layer.append(dot.el);
+      refs.dots.push(dot);
+    }
+    dot.cx = setAttr(dot.el, 'cx', String(r2(e.x / CELL)), dot.cx);
+    dot.cy = setAttr(dot.el, 'cy', String(r2(e.z / CELL)), dot.cy);
+    dot.cls = setAttr(dot.el, 'class', e.type === 'fox' ? 'm-fox' : 'm-enemy', dot.cls);
+    if (!dot.on) { dot.el.style.display = ''; dot.on = true; }
+    n++;
+  }
+  for (let k = n; k < refs.dots.length; k++) {
+    const dot = refs.dots[k];
+    if (dot.on) { dot.el.style.display = 'none'; dot.on = false; }
   }
 }
 
@@ -1246,8 +1326,9 @@ function showRecap() {
         <details><summary>GOD's reasoning and raw plan</summary><p class="look-why"></p><pre></pre></details>
       </div>`;
     const [a, b] = li.querySelectorAll('img');
-    a.src = l.views?.player ?? '';
-    b.src = l.views?.god ?? '';
+    // A look whose capture failed has no pictures: no empty (broken) image boxes.
+    if (l.views?.player) a.src = l.views.player; else a.closest('figure').hidden = true;
+    if (l.views?.god) b.src = l.views.god; else b.closest('figure').hidden = true;
     const meta = li.querySelector('.look-meta');
     meta.textContent = `LOOK ${k + 1} · LEVEL ${l.level} · ${l.at}s · HP ${l.hpAt}${l.reason === 'edge' ? ' · YOU STOOD AT THE EDGE' : ''}`;
     const badge = document.createElement('span');
@@ -1259,7 +1340,7 @@ function showRecap() {
     li.querySelector('.look-orders').textContent = l.applied.length ? l.applied.map((x) => `→ ${x.summary}`).join('\n') : '→ GOD built nothing and made it wait';
     li.querySelector('.look-orders').style.whiteSpace = 'pre-line';
     li.querySelector('.look-why').textContent = l.plan.reasoning ?? '';
-    const { views, ...raw } = l.plan;
+    const { views, ok, reason, ...raw } = l.plan; // capture data and the call's bookkeeping aren't GOD's plan
     li.querySelector('pre').textContent = JSON.stringify(raw, null, 2);
     return li;
   });
@@ -1273,8 +1354,8 @@ function showRecap() {
 // Desktop looks through pointer lock: click the view to capture the mouse, Esc
 // releases it and pauses behind "click to resume". A page that can't lock (an
 // iframe without allow-pointer-lock, an old browser) falls back to drag-look.
-// Touch drags to look (one finger, tracked by id) and moves with a joystick.
-const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+// Touch drags to look (one finger, tracked by id) and moves with a joystick
+// (touchOnly: see the top, it also picks the starting quality).
 const view = $('view');
 const LOOK_YAW = 0.004; // rad per px
 const LOOK_PITCH = 0.003;
@@ -1336,6 +1417,7 @@ function resumeGame(now) {
   shiftClocks(now - pausedAt);
   pausedAt = null;
   lastFrame = now; // no catch-up step for the paused time
+  monitorReset(monitor, now); // nor does auto quality judge the first frames back
   playing = true;
 }
 
@@ -1550,46 +1632,62 @@ $('again').addEventListener('click', () => {
 addEventListener('resize', () => gfx.resize());
 
 // ---------- graphics quality ----------
-// A choice made in HOW TO PLAY is kept (localStorage). Otherwise the game
-// starts on high (low on a touch-only device), samples 2 s of frame times while
-// playing and steps down one level at a time, re-sampling after each step,
-// until frames hold the display's refresh (stepQuality in quality.js).
-const QUALITY_KEY = 'godseye-quality';
-const QUALITY_SAMPLE_MS = 2000;
-const QUALITY_SETTLE_MS = 400; // skip shader compiles after a switch
-const startQuality = touchOnly ? 'low' : 'high';
-const quality = { chosen: readQuality(localStorage.getItem(QUALITY_KEY)), samples: [], sampleFrom: null, settled: false };
-function applyQuality(q) {
-  gfx.setQuality(q);
-  document.body.classList.toggle('post-on', q !== 'low'); // post draws its own vignette
+// A choice made in HOW TO PLAY is kept (localStorage) and holds. Otherwise
+// (auto) the game starts on Medium (Low on a touch-only device) and a rolling
+// monitor watches the whole run (quality.js): two slow 3 s windows in a row
+// lower the resolution a rung, and only at the lowest rung the post level;
+// a fast level gets one step back at the next climb, behind its fade.
+// Paused time and the first frames after a resume, a level start or a switch
+// are never judged.
+const QUALITY_SETTLE_MS = MONITOR.settleMs; // counted from the switch itself, not the request
+const quality = { chosen: storedQuality };
+let monitor = createMonitor({ quality: quality.chosen ?? startQuality, deviceDpr: devicePixelRatio });
+gfx.setPixelRatio(monitor.dpr);
+
+function showQualityButtons(inForce) {
   for (const b of document.querySelectorAll('[data-quality]')) {
     const on = quality.chosen ? b.dataset.quality === quality.chosen : b.dataset.quality === 'auto';
     b.setAttribute('aria-pressed', String(on));
   }
   const auto = document.querySelector('[data-quality="auto"]');
-  if (auto) auto.textContent = quality.chosen || !quality.settled ? 'AUTO' : `AUTO · ${q.toUpperCase()}`;
+  if (auto) auto.textContent = quality.chosen ? 'AUTO' : `AUTO · ${inForce.toUpperCase()}`;
 }
-applyQuality(quality.chosen ?? startQuality);
+// Switch to q (and the drawing resolution dpr). The shaders compile first
+// (render.js setQuality); the page's own vignette, the resolution and the
+// monitor's settle time change when the switch lands, not when it's asked for.
+async function applyQuality(q, dpr = null) {
+  const inForce = await gfx.setQuality(q);
+  if (inForce !== q) return; // a newer change took over
+  if (dpr !== null) gfx.setPixelRatio(dpr);
+  document.body.classList.toggle('post-on', inForce !== 'low'); // post draws its own vignette
+  monitorReset(monitor, performance.now(), QUALITY_SETTLE_MS);
+  showQualityButtons(inForce);
+}
+// A step the monitor asked for: a resolution rung (no compile) or a post level.
+function applyStep(step) {
+  if (!step) return;
+  if (step.kind === 'dpr') gfx.setPixelRatio(step.dpr);
+  else applyQuality(step.quality, step.dpr);
+}
+applyQuality(monitor.quality, monitor.dpr);
 for (const b of document.querySelectorAll('[data-quality]')) {
   b.addEventListener('click', () => {
     quality.chosen = readQuality(b.dataset.quality);
     if (quality.chosen) localStorage.setItem(QUALITY_KEY, quality.chosen);
     else localStorage.removeItem(QUALITY_KEY);
-    // Back to auto: start from the top and sample afresh while playing.
-    if (!quality.chosen) Object.assign(quality, { settled: false, samples: [], sampleFrom: null });
-    applyQuality(quality.chosen ?? startQuality);
+    // A choice gets its level's full resolution; back to auto starts afresh.
+    monitor = createMonitor({ quality: quality.chosen ?? startQuality, deviceDpr: devicePixelRatio });
+    showQualityButtons(gfx.post.quality);
+    applyQuality(monitor.quality, monitor.dpr);
   });
 }
-// Every frame while playing: gather 2 s of frame times, then take one step.
-function sampleFrame(now, dtMs) {
-  if (quality.chosen || quality.settled || !playing) return;
-  if (quality.sampleFrom === null) { quality.sampleFrom = now + QUALITY_SETTLE_MS; return; }
-  if (now < quality.sampleFrom) return;
-  quality.samples.push(dtMs);
-  if (now - quality.sampleFrom < QUALITY_SAMPLE_MS) return;
-  const step = stepQuality(gfx.post.quality, quality.samples, { touch: touchOnly });
-  Object.assign(quality, { settled: step.settled, samples: [], sampleFrom: null });
-  applyQuality(step.quality);
+// Every frame while playing (auto only): dtMs since the last frame, workMs
+// what this one cost (CPU, or the GPU's time when the browser can measure it).
+let monitorHold = false; // debug: the monitor is being fed synthetic frames
+let feedClock = 0;
+function sampleFrame(now, dtMs, workMs) {
+  if (quality.chosen || !playing || pausedAt !== null || monitorHold) return;
+  applyStep(monitorFrame(monitor, now, dtMs, workMs));
 }
 
 // ---------- loop ----------
@@ -1601,6 +1699,7 @@ function frame(now) {
   const dt = Math.min(dtMs / 1000, 0.05);
   lastFrame = now;
   if (document.hidden) return;
+  const t0 = performance.now();
   if (pausedAt === null) tickUi(now); // HUD timers wait out a pause (shiftClocks moves them on)
   const reduced = reducedQuery.matches;
   if (playing) {
@@ -1616,8 +1715,9 @@ function frame(now) {
   boobyArt.update(now, run.level, run.boobySeen);
   updateMap(now);
   claws.update(now);
-  sampleFrame(now, dtMs);
   gfx.render();
+  const gpu = gfx.gpuMs;
+  sampleFrame(now, dtMs, gpu === null ? null : Math.max(performance.now() - t0, gpu));
 }
 requestAnimationFrame(frame);
 $('begin').disabled = false;
@@ -1666,6 +1766,28 @@ window.__godseye = {
   epoch: levelEpoch,
   hazardArt,
   post: gfx.post, // quality and passes (post.passes.bloom etc.) for tuning
+  // Auto quality's monitor (quality.js) and a way to drive it: feed(dtMs,
+  // seconds, workMs) pushes synthetic frames (on a clock of their own) through
+  // the real path, and the steps are applied; e.g. feed(40, 6.6) walks the
+  // resolution down a rung. While fed, real frames aren't sampled
+  // (qualityMonitor.hold = false gives it back to them).
+  qualityMonitor: {
+    get state() { return monitor; },
+    get hold() { return monitorHold; },
+    set hold(on) { monitorHold = Boolean(on); },
+    feed(dtMs, seconds, workMs = null) {
+      monitorHold = true;
+      const steps = [];
+      let t = Math.max(feedClock, performance.now());
+      for (const end = t + seconds * 1000; t < end; t += dtMs) {
+        const step = monitorFrame(monitor, t, dtMs, workMs);
+        if (step) { steps.push(step); applyStep(step); }
+      }
+      feedClock = t;
+      return steps;
+    },
+    levelChange() { const step = monitorLevelChange(monitor); applyStep(step); return step; },
+  },
   // Lucifer and habits: the run's event log, the habits GOD is told, the
   // state GOD would get now, and a way to inject an event (e.g. { type: 'frozen' }).
   events: () => eventLog.all(),

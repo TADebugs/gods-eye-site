@@ -1,10 +1,13 @@
 // Post-processing: the player's view goes through an EffectComposer.
-//   high:   scene → GTAO (corners and wall bases darken) → bloom → tone map → grade
-//   medium: scene → half-resolution bloom → tone map → grade
+//   high:   scene → GTAO (corners and wall bases darken) → reduced-size bloom → tone map → grade
+//   medium: scene → reduced-size bloom → tone map → grade
 //   low:    plain renderer.render (phones)
+// The scene draws into a 2x multisampled HDR target (the canvas itself has no MSAA).
 // The grade runs last, on display colours: a split tone (teal shadows, amber
 // highlights), a soft S-curve, vignette, film grain and the damage/freeze
-// smear. setGrading() takes per-theme values (render.js applyTheme feeds each level's theme).
+// smear, and an angel hit's blurred vision (setBlur, claws.js; on Low the canvas
+// gets a CSS blur instead). setGrading() takes per-theme values (render.js
+// applyTheme feeds each level's theme).
 // GOD's capture never comes through here: render.js snaps it directly.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -57,6 +60,7 @@ const GradeShader = {
     uPulse: { value: 0 },
     uSmear: { value: 0 },
     uTint: { value: new THREE.Vector3(1, 1, 1) },
+    uBlur: { value: 0 }, // radius in target pixels; 0 = sharp
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -64,7 +68,7 @@ const GradeShader = {
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
     uniform vec2 uRes;
-    uniform float uTime, uContrast, uSaturation, uLift, uVignette, uGrain, uPulse, uSmear;
+    uniform float uTime, uContrast, uSaturation, uLift, uVignette, uGrain, uPulse, uSmear, uBlur;
     uniform vec3 uShadows, uHighlights, uTint;
     varying vec2 vUv;
     float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
@@ -72,7 +76,18 @@ const GradeShader = {
       vec2 d = vUv - 0.5;
       float s = uPulse * uSmear * 0.018;
       vec3 c;
-      if (s > 0.0001) {
+      if (uBlur > 0.05) {
+        // Blurred vision after a hit: 12 taps on a Vogel disc, turned per pixel
+        // (the grain hides the noise): about a Gaussian of sigma uBlur, like CSS blur().
+        float turn = hash(vUv * uRes) * 6.2832;
+        c = vec3(0.0);
+        for (int k = 0; k < 12; k++) {
+          float a = float(k) * 2.39996 + turn;
+          float r = sqrt((float(k) + 0.5) / 12.0) * uBlur * 2.0;
+          c += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * r / uRes).rgb;
+        }
+        c /= 12.0;
+      } else if (s > 0.0001) {
         // A short chromatic smear: red and blue pulled apart from the centre.
         c.r = texture2D(tDiffuse, vUv + d * s * 2.0).r;
         c.g = texture2D(tDiffuse, vUv).g;
@@ -101,33 +116,36 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
   let quality = 'low';
   let chain = null; // built on first use, so a phone on low never allocates it
   let pulse = null; // { kind, born }
+  let blurPx = 0; // the hit blur (setBlur), CSS pixels
+  let aoList = [];
+  let aoListAt = -Infinity;
   const size = new THREE.Vector2(innerWidth, innerHeight);
   const grading = { ...DEFAULT_GRADING };
 
   function build() {
     // Multisampled HDR targets: the composer's defaults have no MSAA, so edges would alias on high/medium.
     const pr = renderer.getPixelRatio();
-    const target = new THREE.WebGLRenderTarget(size.x * pr, size.y * pr, { type: THREE.HalfFloatType, samples: 4 });
+    const target = new THREE.WebGLRenderTarget(size.x * pr, size.y * pr, { type: THREE.HalfFloatType, samples: 2 });
     const composer = new EffectComposer(renderer, target);
     const render = new RenderPass(scene, camera);
     const gtao = new GTAOPass(scene, camera, size.x, size.y);
     gtao.blendIntensity = 1;
-    // Its normal/depth pass draws every visible mesh solid. Glows, beams and
-    // blur discs (transparent, no depth write) would leave dark smudges: hide them too.
-    const hidePoints = gtao._overrideVisibility.bind(gtao);
+    // Its normal/depth pass draws every visible mesh solid. Points and lines
+    // (its own rule), glows, beams and blur discs (transparent, no depth
+    // write) would leave dark smudges, and skinned characters (the fox) render
+    // black through it: they sit it out. The list of them is kept, re-read
+    // from the scene 4 times a second, instead of a walk of the scene every frame.
     gtao._overrideVisibility = () => {
-      hidePoints();
-      scene.traverse((o) => {
-        const m = o.material;
-        // Skinned characters (the fox) render black through the AO normal pass, so they sit it out.
-        if (o.isSkinnedMesh && o.visible) { o.visible = false; gtao._visibilityCache.push(o); return; }
-        if (!o.isMesh || !o.visible || !m || Array.isArray(m) || !m.transparent || m.depthWrite) return;
+      const now = performance.now();
+      if (now - aoListAt > AO_LIST_MS) { aoListAt = now; aoList = aoSkips(scene); }
+      for (const o of aoList) {
+        if (!o.visible) continue;
         o.visible = false;
         gtao._visibilityCache.push(o); // _restoreVisibility shows them again
-      });
+      }
     };
-    gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.6, thickness: 1.6, scale: 1.15, samples: 12 });
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 12 });
+    gtao.updateGtaoMaterial({ radius: 0.9, distanceExponent: 1.6, thickness: 1.6, scale: 1.15, samples: 8 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, rings: 2, samples: 8 });
     const bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.8, 0.2, 0.85);
     // Favour the tight mips: a glow that hugs lava seams and flames instead of a haze over everything.
     bloom.compositeMaterial.uniforms.bloomFactors.value = [1.0, 0.65, 0.3, 0.08, 0.0]; // the coarsest mips upsample into squares
@@ -159,10 +177,13 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
     const pr = renderer.getPixelRatio();
     chain.composer.setPixelRatio(pr);
     chain.composer.setSize(w, h);
-    // AO at half resolution (it is smooth; the blend upsamples it). Medium: bloom
-    // from a half-resolution copy too (the pass halves again inside).
+    // AO at half resolution (it is smooth; the blend upsamples it). Bloom from
+    // a reduced copy on both levels (the pass halves again inside), sized from
+    // CSS pixels, not device pixels: its blur is counted in its own pixels, so
+    // a size tied to the pixel ratio would widen the glow each time the
+    // monitor lowers the resolution. 0.7 is the old Medium on a 1.4 ratio.
     chain.gtao.setSize(Math.round(w * pr / 2), Math.round(h * pr / 2));
-    if (quality === 'medium') chain.bloom.setSize(Math.round(w * pr / 2), Math.round(h * pr / 2));
+    chain.bloom.setSize(Math.round(w * BLOOM_SCALE), Math.round(h * BLOOM_SCALE));
     chain.grade.uniforms.uRes.value.set(w * pr, h * pr);
   }
 
@@ -198,6 +219,7 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
       }
     }
     u.uPulse.value = amount;
+    u.uBlur.value = blurPx * renderer.getPixelRatio();
     chain.composer.render();
   }
 
@@ -207,7 +229,24 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
     setGrading,
     resize,
     pulse(kind) { pulse = nextPulse(pulse, kind, performance.now()); },
+    // The hit blur in CSS pixels; true if the grade draws it (false on Low:
+    // the caller blurs the canvas instead).
+    setBlur(px) { blurPx = px > 0 ? px : 0; return quality !== 'low' && chain !== null; },
     get quality() { return quality; },
     get passes() { return chain; }, // for debugging and tuning in the console
   };
+}
+
+const AO_LIST_MS = 250;
+const BLOOM_SCALE = 0.7; // bloom's input size per CSS pixel (see resize)
+// What GTAO's normal pass must not draw (see build): points and lines,
+// skinned meshes, and meshes with a transparent, no-depth-write material.
+export function aoSkips(root) {
+  const out = [];
+  root.traverse((o) => {
+    if (o.isPoints || o.isLine || o.isLine2 || o.isSkinnedMesh) { out.push(o); return; }
+    const m = o.material;
+    if (o.isMesh && m && !Array.isArray(m) && m.transparent && !m.depthWrite) out.push(o);
+  });
+  return out;
 }

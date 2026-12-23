@@ -325,3 +325,28 @@ test("the stand-in leans on the theme's favourite booby traps", () => {
   assert.ok((voidN.decoy_up ?? 0) + (voidN.spring ?? 0) > (voidN.darts ?? 0) + (voidN.ceiling_drop ?? 0), JSON.stringify(voidN));
   assert.ok((foundry.darts ?? 0) + (foundry.ceiling_drop ?? 0) > (foundry.decoy_up ?? 0) + (foundry.spring ?? 0), JSON.stringify(foundry));
 });
+
+test('askGod: a timeout that cannot be made (no AbortSignal.timeout) still answers with the stand-in', async () => {
+  const { askGod } = await import('../src/play/god.js');
+  const state = { level: 1, blocks: [{ id: 'B1', kind: 'room', size: 3 }], open_exits: [], alive: { white: 0, red: 0, fox: 0 }, covenant: {} };
+  const plan = await askGod({ views: {}, state, history: [], live: true }, {
+    fetchImpl: () => { throw new Error('should not be called'); },
+    timeout: () => { throw new TypeError('AbortSignal.timeout is not a function'); },
+  });
+  assert.equal(plan.ok, false);
+  assert.equal(plan.source, 'stand-in');
+});
+
+test('timeoutSignal: falls back to an AbortController when AbortSignal.timeout is missing', async () => {
+  const { timeoutSignal } = await import('../src/play/god.js');
+  const had = AbortSignal.timeout;
+  try {
+    AbortSignal.timeout = undefined;
+    const signal = timeoutSignal(5);
+    assert.equal(signal.aborted, false);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(signal.aborted, true);
+  } finally {
+    AbortSignal.timeout = had;
+  }
+});

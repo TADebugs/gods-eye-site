@@ -22,11 +22,21 @@ export const GOD_TIMEOUT_MS = 10000;
 // Returns the plan plus ok (a live plan came back) and reason (null, or why the
 // stand-in planned it: model_unavailable, rate_limited, http_<status>, offline,
 // timeout, look_limit, backoff). fetchImpl and timeout are for tests.
-export async function askGod({ views, state, history, live, reason = 'look_limit' }, { fetchImpl = globalThis.fetch, timeout = (ms) => AbortSignal.timeout(ms) } = {}) {
+// A signal that aborts after ms: AbortSignal.timeout where the browser has it,
+// otherwise an AbortController and a timer.
+export function timeoutSignal(ms) {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
+export async function askGod({ views, state, history, live, reason = 'look_limit' }, { fetchImpl = globalThis.fetch, timeout = timeoutSignal } = {}) {
   const fallback = (why) => ({ ...standIn(state), ok: false, reason: why, fallbackReason: why });
   if (!live) return fallback(reason);
-  const signal = timeout(GOD_TIMEOUT_MS);
+  let signal = null;
   try {
+    signal = timeout(GOD_TIMEOUT_MS); // inside the try: a browser without it never wedges the look
     const res = await fetchImpl('/api/god', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
