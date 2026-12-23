@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLevel, buildRoute, openExits, splitWall, findExit } from '../src/play/grid.js';
+import { createLevel, buildRoute, openExits, splitWall, splitPreview, findExit, DIRS } from '../src/play/grid.js';
 import { placeHazard } from '../src/play/hazards.js';
 import { THEMES, themeFor, hazardLevelFor, texturePaths, trapLevel, propSpots, roomProps } from '../src/play/themes.js';
 
@@ -128,8 +128,19 @@ function grownLevel(rng) {
 }
 
 const doorCells = (block) => [...block.exits.map((e) => e.cell), ...(block.entry ? [block.entry.cell] : [])];
+// Every doorway of a room as { cell, dir }: its exits in any state (hidden and
+// sealed included) and the doorway it was entered by.
+const doorways = (block) => [...block.exits, ...(block.entry ? [block.entry] : [])];
+// The two jambs of a doorway: the ends of its gap, on the wall's inner face.
+function jambs({ cell: [i, j], dir }) {
+  const { di, dj } = DIRS[dir];
+  const fx = i * 3 + di * 1.3;
+  const fz = j * 3 + dj * 1.3;
+  return di ? [[fx, fz - 1.5], [fx, fz + 1.5]] : [[fx - 1.5, fz], [fx + 1.5, fz]];
+}
+const besideDoor = (block, s) => doorCells(block).some(([i, j]) => Math.abs(i - s.i) + Math.abs(j - s.j) === 1);
 
-test('propSpots: room corners only, never on or beside a door (100 seeds), at most 4 a room', () => {
+test('propSpots: room corners only, never on a door cell (100 seeds), at most 4 a room', () => {
   let total = 0;
   for (let seed = 1; seed <= 100; seed++) {
     const rng = mulberry32(seed);
@@ -142,8 +153,9 @@ test('propSpots: room corners only, never on or beside a door (100 seeds), at mo
         assert.ok(block.cells.some(([i, j]) => i === s.i && j === s.j), `seed ${seed}: ${s.i},${s.j} is outside ${block.id}`);
         assert.ok(['NE', 'NW', 'SE', 'SW'].includes(s.corner));
         for (const [i, j] of doorCells(block)) {
-          assert.ok(Math.abs(i - s.i) + Math.abs(j - s.j) > 1, `seed ${seed}: ${block.id} spot ${s.i},${s.j} is on or beside the door at ${i},${j}`);
+          assert.ok(i !== s.i || j !== s.j, `seed ${seed}: ${block.id} spot ${s.i},${s.j} is a door cell`);
         }
+        assert.equal(s.nearDoor, besideDoor(block, s), 'the spot knows whether a door is beside it');
         // The corner named is the room's own corner: both of its walls are solid room walls.
         const di = s.corner.includes('W') ? -1 : 1;
         const dj = s.corner.includes('N') ? -1 : 1;
@@ -153,7 +165,73 @@ test('propSpots: room corners only, never on or beside a door (100 seeds), at mo
       total += spots.length;
     }
   }
-  assert.ok(total > 50, `props should still appear somewhere (${total} spots in 100 levels)`);
+  assert.ok(total > 150, `props should appear in most rooms (${total} spots in 100 levels)`);
+});
+
+test('propSpots: every start room has corners to dress', () => {
+  for (let n = 1; n <= 4; n++) {
+    const level = createLevel(n);
+    assert.ok(propSpots(level.blocks[0], mulberry32(n)).length > 0, `level ${n}'s start room is bare`);
+  }
+});
+
+test('roomProps: beside a door only a compact set stands, tight in its corner and clear of the doorway (100 seeds)', () => {
+  let near = 0;
+  for (const theme of Object.values(THEMES)) {
+    for (let seed = 1; seed <= 100; seed++) {
+      const level = grownLevel(mulberry32(seed));
+      for (const block of level.blocks.filter((b) => b.kind === 'room')) {
+        const jambList = doorways(block).flatMap(jambs);
+        for (const p of roomProps(level, block, theme)) {
+          if (!besideDoor(block, p)) continue;
+          near++;
+          const sx = p.corner.includes('W') ? -1 : 1;
+          const sz = p.corner.includes('N') ? -1 : 1;
+          const faceX = p.i * 3 + sx * 1.3;
+          const faceZ = p.j * 3 + sz * 1.3;
+          for (const it of p.items) {
+            assert.ok(Math.abs(it.x - faceX) <= 0.9 && Math.abs(it.z - faceZ) <= 0.9, `${theme.id} ${block.id}: ${it.m} stands out of its corner beside a door`);
+          }
+          for (const c of p.blockers) {
+            assert.ok(Math.abs(c.x - faceX) + c.r <= 0.9 + 1e-9 && Math.abs(c.z - faceZ) + c.r <= 0.9 + 1e-9, `${theme.id} ${block.id}: a blocker reaches past 0.9 m beside a door`);
+            const d = Math.min(...jambList.map(([x, z]) => Math.hypot(c.x - x, c.z - z)));
+            assert.ok(d >= 2, `${theme.id} ${block.id}: a blocker ${d.toFixed(2)} m from a doorway jamb`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(near > 40, `corners beside doors should get compact sets (${near})`);
+});
+
+test('roomProps: splitting a wall leaves every other corner exactly as it was', () => {
+  let checked = 0;
+  for (const theme of Object.values(THEMES)) {
+    for (let seed = 1; seed <= 60; seed++) {
+      const level = grownLevel(mulberry32(seed));
+      for (const block of level.blocks.filter((b) => b.kind === 'room')) {
+        for (const dir of Object.keys(DIRS)) {
+          if (!splitPreview(level, block.id, dir)) continue;
+          const old = block.exits.find((e) => e.id === `${block.id}.${dir}`).cell;
+          const before = roomProps(level, block, theme);
+          const saved = block.exits.slice();
+          const pair = splitWall(level, block.id, dir);
+          const after = roomProps(level, block, theme);
+          block.exits = saved; // put the wall back for the next side
+          const touched = [old, ...pair.map((e) => e.cell)];
+          const nearChange = (p) => touched.some(([i, j]) => Math.abs(i - p.i) + Math.abs(j - p.j) <= 1);
+          for (const p of before.filter((q) => !nearChange(q))) {
+            assert.deepEqual(after.find((q) => q.corner === p.corner), p, `${theme.id} seed ${seed} ${block.id}: the ${p.corner} corner changed when ${dir} split`);
+            checked++;
+          }
+          for (const p of after.filter((q) => !nearChange(q))) {
+            assert.ok(before.some((q) => q.corner === p.corner), `${theme.id} ${block.id}: a prop appeared in the ${p.corner} corner`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 50, `compared ${checked} corners`);
 });
 
 test('roomProps: every prop keeps clear of its cell centre, so nobody is ever boxed in', () => {

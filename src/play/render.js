@@ -4,6 +4,7 @@
 // torch sconces, light shafts) and the two-camera capture.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CELL, DIRS, isOpen } from './grid.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createPost, DEFAULT_GRADING } from './post.js';
@@ -115,6 +116,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   const shaftMat = shaftMaterial();
   const poolMat = discMaterial();
   const holeMat = discMaterial();
+  const moteMat = moteMaterial();
 
   const world = new THREE.Group();
   scene.add(world);
@@ -319,9 +321,13 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
 
   // A cluster of n candles of uneven height, their flames blooming, with one
   // low, dim light of their own (it joins the torch pool).
+  // The whole cluster is two meshes (wax, flames) however many candles it has.
   function candles(holder, it, blockId) {
     const r = seeded(it.seed);
     const n = it.n ?? 4;
+    const sticks = [];
+    const flames = [];
+    const m4 = new THREE.Matrix4();
     for (let k = 0; k < n; k++) {
       const a = k * 2.4 + r() * 0.8;
       const d = k === 0 ? 0 : 0.06 + 0.13 * Math.sqrt(k / n) + r() * 0.03;
@@ -329,15 +335,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       const rad = 0.022 + r() * 0.016;
       const x = Math.cos(a) * d;
       const z = Math.sin(a) * d;
-      const stick = solidMesh(geo.candle, wax);
-      stick.scale.set(rad, h, rad);
-      stick.position.set(x, 0, z);
-      const flame = new THREE.Mesh(geo.candleFlame, candleFlame);
-      flame.scale.set(0.016, 0.034, 0.016);
-      flame.position.set(x, h + 0.035, z);
-      holder.add(stick, flame);
+      sticks.push(geo.candle.clone().applyMatrix4(m4.makeScale(rad, h, rad).setPosition(x, 0, z)));
+      flames.push(geo.candleFlame.clone().applyMatrix4(m4.makeScale(0.016, 0.034, 0.016).setPosition(x, h + 0.035, z)));
     }
-    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: 0.55, base: 3.2, color: 0xffa860 });
+    holder.add(solidMesh(mergeGeometries(sticks), wax), new THREE.Mesh(mergeGeometries(flames), candleFlame));
+    for (const g of [...sticks, ...flames]) g.dispose();
+    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: 0.55, base: 3.2, color: 0xffa860, minor: true });
   }
 
   // A stone plinth in the theme's own wall stone (slate in the Crypt, plaster in the Void).
@@ -356,16 +359,21 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   function coals(holder, it, blockId) {
     holder.add(new THREE.Mesh(geo.coals, coalGlow));
     const r = seeded(it.seed);
+    const lumps = [[], []]; // ash, glowing
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
     for (let k = 0; k < 9; k++) {
       const a = r() * Math.PI * 2;
       const d = Math.sqrt(r()) * 0.2;
-      const lump = new THREE.Mesh(geo.coalLump, k % 3 ? coalAsh : coalGlow);
-      lump.scale.setScalar(0.035 + r() * 0.03);
-      lump.position.set(Math.cos(a) * d, 0.01, Math.sin(a) * d);
-      lump.rotation.set(r() * 3, r() * 3, 0);
-      holder.add(lump);
+      const size = 0.035 + r() * 0.03;
+      q.setFromEuler(e.set(r() * 3, r() * 3, 0));
+      m4.compose(new THREE.Vector3(Math.cos(a) * d, 0.01, Math.sin(a) * d), q, new THREE.Vector3(size, size, size));
+      lumps[k % 3 ? 0 : 1].push(geo.coalLump.clone().applyMatrix4(m4));
     }
-    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: (it.y ?? 0) + 0.5, base: 4.5, color: 0xff6a24, flicker: 1.2 });
+    holder.add(new THREE.Mesh(mergeGeometries(lumps[0]), coalAsh), new THREE.Mesh(mergeGeometries(lumps[1]), coalGlow));
+    for (const g of lumps.flat()) g.dispose();
+    torchSpots.push({ block: blockId, x: it.x, z: it.z, y: (it.y ?? 0) + 0.5, base: 4.5, color: 0xff6a24, flicker: 1.2, minor: true });
   }
 
   // A blacksmith's anvil on a wooden stump.
@@ -395,7 +403,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     pool.position.set(x + foot.x, 0.025, z + foot.z);
     const hole = new THREE.Mesh(geo.hole, holeMat);
     hole.position.set(x + top.x, SHAFT_H - 0.01, z + top.z);
-    for (const o of [shaft, pool, hole]) {
+    // Dust motes drifting slowly in the beam (in the shaft's own frame, so they lean with it).
+    const motes = new THREE.Points(moteGeometry(r), moteMat);
+    motes.position.copy(shaft.position);
+    motes.rotation.copy(SHAFT_TILT);
+    motes.frustumCulled = false;
+    for (const o of [shaft, pool, hole, motes]) {
       o.layers.set(2);
       o.renderOrder = 2;
       group.add(o);
@@ -851,7 +864,9 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       poolMat.uniforms.uColor.value.setHex(t.shafts.color);
       poolMat.uniforms.uStrength.value = t.shafts.strength * 0.32;
       holeMat.uniforms.uColor.value.setHex(t.shafts.color);
-      holeMat.uniforms.uStrength.value = t.shafts.strength * 2.2;
+      holeMat.uniforms.uStrength.value = t.shafts.strength * 0.7;
+      moteMat.uniforms.uColor.value.setHex(t.shafts.color);
+      moteMat.uniforms.uStrength.value = t.shafts.strength * 2.4;
     }
     loadProps(t);
     dropOtherTextures(t.id);
@@ -965,7 +980,15 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     if (rippleTex && !reduced) rippleTex.offset.set((now * 0.000021) % 1, (now * 0.000034) % 1);
     if (now - lastPool > 250) {
       lastPool = now;
-      const near = [...torchSpots].sort((a, b) => Math.hypot(a.x - player.x, a.z - player.z) - Math.hypot(b.x - player.x, b.z - player.z));
+      // Torches (and hazard lights) take the pool first; a candle cluster or
+      // brazier gets a light only from the slots left once every torch within
+      // reach has one.
+      const dist = (a) => Math.hypot(a.x - player.x, a.z - player.z);
+      const byDist = (a, b) => dist(a) - dist(b);
+      const torches = torchSpots.filter((t) => !t.minor).sort(byDist);
+      const reach = torches.filter((t) => dist(t) < 16);
+      const minor = torchSpots.filter((t) => t.minor && dist(t) < 12).sort(byDist);
+      const near = [...reach, ...minor, ...torches.slice(reach.length)];
       pool.forEach((light, k) => {
         const spot = near[k];
         if (!spot) { light.userData.base = 0; return; }
@@ -989,12 +1012,14 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     if (shadowsOn) {
       const fx = -Math.sin(player.yaw);
       const fz = -Math.cos(player.yaw);
-      // Behind the right shoulder, aimed down the way the player looks.
-      shadowLight.position.set(player.x - fx * 0.4 - fz * 0.85, 3.0, player.z - fz * 0.4 + fx * 0.85);
+      // Just behind and right of the head, aimed down the way the player looks.
+      // It stays within 0.3 m of the player, who keeps 0.35 m off every wall,
+      // so it can never end up on a wall's far side.
+      shadowLight.position.set(player.x - fx * 0.2 - fz * 0.22, 3.0, player.z - fz * 0.2 + fx * 0.22);
       shadowLight.target.position.set(player.x + fx * 4.5, 0.3, player.z + fz * 4.5);
       shadowLight.intensity = lantern * 0.75; // a bit more than the point gave up: it hangs further from what it lights
     }
-    if (!reduced) shaftMat.uniforms.uTime.value = now / 1000;
+    if (!reduced) shaftMat.uniforms.uTime.value = moteMat.uniforms.uTime.value = now / 1000;
     avatar.position.set(player.x, 0, player.z);
     avatar.rotation.y = player.yaw;
   }
@@ -1072,7 +1097,11 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     shadowsOn = post.quality === 'high';
     shadowLight.visible = shadowsOn;
     shadowLight.castShadow = shadowsOn;
-    if (!shadowsOn) shadowLight.intensity = 0;
+    if (!shadowsOn) {
+      shadowLight.intensity = 0;
+      shadowLight.shadow.map?.dispose(); // give back its render target until High returns
+      shadowLight.shadow.map = null;
+    }
   }
 
   return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
@@ -1154,12 +1183,17 @@ function shaftMaterial() {
       #include <fog_pars_fragment>
       void main() {
         float facing = abs(dot(normalize(vN), normalize(vV)));
-        float edge = facing * facing * facing;
+        // Light builds up with the depth of beam looked through: none at the
+        // silhouette, a slow swell to the middle, so there is no hard rim.
+        float edge = smoothstep(0.08, 1.0, facing);
+        edge *= edge;
         float near = smoothstep(1.2, 5.5, length(vV)); // thins out as you walk into it
         float h = vUv.y; // 0 at the floor, 1 at the ceiling
-        float fall = smoothstep(0.0, 0.45, h) * (0.3 + 0.7 * h * h);
-        float streak = 0.72 + 0.28 * sin(vUv.x * 43.0 + uTime * 0.21) * sin(vUv.x * 17.0 - uTime * 0.13 + h * 2.5);
-        gl_FragColor = vec4(uColor * (edge * fall * streak * near * uStrength), 1.0);
+        // Gone well before the floor (no ring where it lands) and eased in under the ceiling.
+        float fall = smoothstep(0.08, 0.6, h) * (1.0 - 0.35 * smoothstep(0.9, 1.0, h)) * (0.35 + 0.65 * h * h);
+        float streak = 0.78 + 0.22 * sin(vUv.x * 31.0 + uTime * 0.17 + h * 3.0) * sin(vUv.x * 13.0 - uTime * 0.11 + h * 1.7);
+        float drift = 0.85 + 0.15 * sin(h * 9.0 - uTime * 0.35);
+        gl_FragColor = vec4(uColor * (edge * fall * streak * drift * near * uStrength), 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         ${ADDITIVE_FOG}
@@ -1168,6 +1202,69 @@ function shaftMaterial() {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
+    fog: true,
+  });
+}
+
+// Dust in a shaft: points spread through the cone (local frame, y from -H/2
+// to H/2), each drifting slowly down and round, twinkling, and wrapping back
+// to the top. Brightest in the beam's upper middle, gone near the floor.
+function moteGeometry(r) {
+  const n = 46;
+  const pos = new Float32Array(n * 3);
+  const seed = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const a = r() * Math.PI * 2;
+    pos[k * 3] = Math.cos(a) * Math.sqrt(r()) * 0.8; // a fraction of the cone's radius
+    pos[k * 3 + 1] = r(); // a fraction of its height
+    pos[k * 3 + 2] = Math.sin(a) * Math.sqrt(r()) * 0.8;
+    seed[k] = r();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), SHAFT_H);
+  return g;
+}
+function moteMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uColor: { value: new THREE.Color(0xffffff) }, uStrength: { value: 1 }, uTime: { value: 0 } }]),
+    vertexShader: `
+      attribute float aSeed;
+      uniform float uTime;
+      varying float vGlow;
+      #include <fog_pars_vertex>
+      void main() {
+        float h = fract(position.y - uTime * (0.006 + 0.01 * aSeed)); // 0 floor .. 1 ceiling, sinking
+        float radius = mix(0.95, 0.34, h);
+        float swirl = uTime * (0.05 + 0.06 * aSeed) + aSeed * 6.28;
+        vec2 p = position.xz * radius;
+        p = mat2(cos(swirl), -sin(swirl), sin(swirl), cos(swirl)) * p;
+        vec3 local = vec3(p.x, (h - 0.5) * ${SHAFT_H.toFixed(2)}, p.y);
+        vec4 mvPosition = modelViewMatrix * vec4(local, 1.0);
+        float dist = -mvPosition.z;
+        gl_PointSize = clamp(26.0 / max(dist, 0.1), 1.0, 7.0);
+        gl_Position = projectionMatrix * mvPosition;
+        float twinkle = 0.55 + 0.45 * sin(uTime * (0.7 + aSeed) + aSeed * 40.0);
+        vGlow = smoothstep(0.1, 0.45, h) * smoothstep(1.0, 0.8, h) * smoothstep(0.8, 2.5, dist) * twinkle;
+        #include <fog_vertex>
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uStrength;
+      varying float vGlow;
+      #include <fog_pars_fragment>
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = pow(max(0.0, 1.0 - d), 2.0);
+        gl_FragColor = vec4(uColor * a * vGlow * uStrength, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+        ${ADDITIVE_FOG}
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
     fog: true,
   });
 }

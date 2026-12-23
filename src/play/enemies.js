@@ -204,10 +204,23 @@ export function createEnemies(scene, hooks) {
     const d = Math.hypot(dx, dz);
     if (d < 0.05) return;
     const s = Math.min(d, speed * dt);
+    const ok = (x, z) => canStand(level, enemy.x, enemy.z, x, z, 0.3) && (hooks.canPass?.(level, enemy.x, enemy.z, x, z, 0.3) ?? true);
+    const x0 = enemy.x;
+    const z0 = enemy.z;
     const nx = enemy.x + (dx / d) * s;
     const nz = enemy.z + (dz / d) * s;
-    if (canStand(level, enemy.x, enemy.z, nx, enemy.z, 0.3)) enemy.x = nx;
-    if (canStand(level, enemy.x, enemy.z, enemy.x, nz, 0.3)) enemy.z = nz;
+    if (ok(nx, enemy.z)) enemy.x = nx;
+    if (ok(enemy.x, nz)) enemy.z = nz;
+    // Stopped dead against a corner prop: edge round it, trying either side.
+    if (enemy.x === x0 && enemy.z === z0) {
+      for (const turn of [0.9, -0.9, 1.5, -1.5]) {
+        const c = Math.cos(turn);
+        const sn = Math.sin(turn);
+        const tx2 = x0 + ((dx * c - dz * sn) / d) * s;
+        const tz2 = z0 + ((dx * sn + dz * c) / d) * s;
+        if (ok(tx2, tz2)) { enemy.x = tx2; enemy.z = tz2; break; }
+      }
+    }
     // Turn toward the walking direction smoothly instead of snapping.
     const want = Math.atan2(-dx, -dz);
     const turn = Math.atan2(Math.sin(want - enemy.mesh.rotation.y), Math.cos(want - enemy.mesh.rotation.y));

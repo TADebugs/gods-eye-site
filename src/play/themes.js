@@ -25,6 +25,8 @@
 //   m is a Poly Haven model id (public/assets/props/<id>/, tools/fetch_props.sh)
 //   or one drawn in render.js: 'candles' (n of them), 'plinth' (h tall), 'anvil',
 //   'coals' (live coals, set on top of a drum to make a brazier).
+//   `compact` sets stand in corners with a doorway in the next cell: every
+//   item within 0.9 m of both walls (u or v plus r), so the way through stays wide.
 
 export const THEMES = {
   crypt: {
@@ -52,6 +54,11 @@ export const THEMES = {
         [{ m: 'plinth', u: 0.5, v: 0.5, h: 1.0, r: 0.38 }, { m: 'marble_bust_01', u: 0.5, v: 0.5, y: 1.0, s: 1.15, tint: 0xc4bccc, spin: 0.9 }, { m: 'candles', u: 1.05, v: 0.3, n: 3, r: 0.18 }],
         [{ m: 'candles', u: 0.36, v: 0.36, n: 8, r: 0.24 }, { m: 'candles', u: 0.95, v: 0.28, n: 3, r: 0.16 }, { m: 'antique_ceramic_vase_01', u: 0.34, v: 1.0, s: 1.6, tint: 0xa49482, r: 0.23 }],
         [{ m: 'antique_ceramic_vase_01', u: 0.42, v: 0.42, s: 2.5, tint: 0xa49482, r: 0.34 }, { m: 'antique_ceramic_vase_01', u: 1.02, v: 0.32, s: 1.7, tint: 0xa49482, r: 0.24 }],
+      ],
+      compact: [
+        [{ m: 'plinth', u: 0.5, v: 0.5, h: 1.0, r: 0.38 }, { m: 'marble_bust_01', u: 0.5, v: 0.5, y: 1.0, s: 1.15, tint: 0xc4bccc, spin: 0.9 }],
+        [{ m: 'antique_ceramic_vase_01', u: 0.42, v: 0.42, s: 2.5, tint: 0xa49482, r: 0.34 }],
+        [{ m: 'candles', u: 0.36, v: 0.36, n: 8, r: 0.24 }, { m: 'candles', u: 0.3, v: 0.74, n: 3, r: 0.14 }],
       ],
     },
     tile: 0x857a74,
@@ -96,6 +103,10 @@ export const THEMES = {
         [{ m: 'wooden_crate_02', u: 0.32, v: 0.74, tint: 0x98a494, r: 0.3, len: 0.3, spin: 0.1 }, { m: 'wooden_crate_02', u: 0.34, v: 0.7, y: 0.44, tint: 0x98a494, spin: 0.3 }],
         [{ m: 'wine_barrel_01', u: 0.45, v: 0.45, tint: 0xa4ae9c, r: 0.38, spin: 6.3 }, { m: 'wine_barrel_01', u: 0.42, v: 1.2, tint: 0xa4ae9c, r: 0.38, spin: 6.3 }],
       ],
+      compact: [
+        [{ m: 'wine_barrel_01', u: 0.46, v: 0.46, tint: 0xa4ae9c, r: 0.4, spin: 6.3 }],
+        [{ m: 'wooden_bucket_01', u: 0.34, v: 0.34, tint: 0x98a494, r: 0.22, spin: 6.3 }, { m: 'wooden_bucket_01', u: 0.3, v: 0.76, tint: 0x98a494, r: 0.14, s: 0.8, spin: 6.3 }],
+      ],
     },
     tile: 0x5c6a62,
     ceiling: 0x14201e,
@@ -133,9 +144,12 @@ export const THEMES = {
     accent: '#f2f2f2', // matches body[data-theme] in play.css
     // Almost nothing: now and then one white bust on a white plinth, its face to the corner.
     props: {
-      chance: 0.12,
+      chance: 0.22, // sparse on purpose: a lone watcher now and then
       sets: [
         [{ m: 'plinth', u: 0.6, v: 0.6, h: 1.1, r: 0.36 }, { m: 'marble_bust_01', u: 0.6, v: 0.6, y: 1.1, s: 1.2, face: 'corner', spin: 0.2 }],
+      ],
+      compact: [
+        [{ m: 'plinth', u: 0.52, v: 0.52, h: 1.1, r: 0.36 }, { m: 'marble_bust_01', u: 0.52, v: 0.52, y: 1.1, s: 1.2, face: 'corner', spin: 0.2 }],
       ],
     },
     tile: 0xd8d8d8,
@@ -179,6 +193,10 @@ export const THEMES = {
         [{ m: 'barrel_03', u: 0.38, v: 0.38, tint: 0xe8b898, r: 0.34, spin: 6.3 }, { m: 'coals', u: 0.38, v: 0.38, y: 0.94 }, { m: 'barrel_03', u: 1.04, v: 0.36, tint: 0xc89c84, r: 0.34, spin: 6.3 }],
         [{ m: 'anvil', u: 0.68, v: 0.5, r: 0.3, len: 0.16, spin: 0.4 }, { m: 'barrel_03', u: 0.36, v: 1.24, tint: 0xe8b898, r: 0.34, spin: 6.3 }, { m: 'coals', u: 0.36, v: 1.24, y: 0.94 }],
         [{ m: 'wooden_crate_02', u: 0.32, v: 0.75, tint: 0x8a7a70, r: 0.3, len: 0.3, spin: 0.12 }, { m: 'barrel_03', u: 0.98, v: 0.36, tint: 0xe8b898, r: 0.34, spin: 6.3 }],
+      ],
+      compact: [
+        [{ m: 'barrel_03', u: 0.4, v: 0.4, tint: 0xe8b898, r: 0.34, spin: 6.3 }, { m: 'coals', u: 0.4, v: 0.4, y: 0.94 }],
+        [{ m: 'barrel_03', u: 0.4, v: 0.4, tint: 0xc89c84, r: 0.34, spin: 6.3 }, { m: 'coals', u: 0.4, v: 0.4, y: 0.94 }],
       ],
     },
     tile: 0x5a4a40,
@@ -242,12 +260,14 @@ const PROCEDURAL = new Set(['candles', 'plinth', 'anvil', 'coals']);
 // rng only shuffles the order.
 export function propSpots(block, rng = Math.random) {
   if (block.kind !== 'room') return [];
+  // Door cells: exits in any state (hidden, sealed, split halves) and the entry.
   const doors = [...block.exits.map((e) => e.cell), ...(block.entry ? [block.entry.cell] : [])];
-  const nearDoor = (i, j) => doors.some(([a, b]) => Math.abs(a - i) + Math.abs(b - j) <= 1);
+  const onDoor = (i, j) => doors.some(([a, b]) => a === i && b === j);
+  const nearDoor = (i, j) => doors.some(([a, b]) => Math.abs(a - i) + Math.abs(b - j) === 1);
   const i1 = block.i0 + block.w - 1;
   const j1 = block.j0 + block.h - 1;
   const corners = [[block.i0, block.j0, 'NW'], [i1, block.j0, 'NE'], [block.i0, j1, 'SW'], [i1, j1, 'SE']];
-  const spots = corners.filter(([i, j]) => !nearDoor(i, j)).map(([i, j, corner]) => ({ i, j, corner }));
+  const spots = corners.filter(([i, j]) => !onDoor(i, j)).map(([i, j, corner]) => ({ i, j, corner, nearDoor: nearDoor(i, j) }));
   for (let k = spots.length - 1; k > 0; k--) {
     const n = Math.floor(rng() * (k + 1));
     [spots[k], spots[n]] = [spots[n], spots[k]];
@@ -270,19 +290,23 @@ function hash(text) {
   return h >>> 0;
 }
 
-// The props a room wears: the same every time for the same level, room and
-// doors (render.js draws them, main.js walks around them). Each prop is
+// The props a room wears: the same every time for the same level and room,
+// and each corner rolls on its own, so a door opening elsewhere in the room
+// never changes it (render.js draws them, main.js walks around them). A
+// corner with a doorway in the next cell gets a compact set. Each prop is
 // { i, j, corner, items: [{ ...item, x, z, yaw, seed }], blockers: [{ x, z, r }] }.
 export function roomProps(level, block, theme) {
   const look = theme?.props;
   if (!look || block.kind !== 'room') return [];
-  const rng = mulberry32(hash(`${level.number}:${block.id}:${theme.id}`));
+  const key = `${level.number}:${block.id}:${theme.id}`;
   const out = [];
-  for (const spot of propSpots(block, rng)) {
+  for (const spot of propSpots(block, mulberry32(hash(key)))) {
+    const rng = mulberry32(hash(`${key}:${spot.corner}`));
+    const sets = spot.nearDoor ? look.compact ?? [] : look.sets;
     const pick = rng();
-    const set = look.sets[Math.floor(rng() * look.sets.length)];
+    const set = sets[Math.floor(rng() * sets.length)];
     const swap = rng() < 0.5; // which wall the cluster leans on
-    if (pick >= look.chance) continue;
+    if (pick >= look.chance || !set) continue;
     const sx = spot.corner.includes('W') ? -1 : 1;
     const sz = spot.corner.includes('N') ? -1 : 1;
     const cx = spot.i * CELL_M;
@@ -305,6 +329,6 @@ export function roomProps(level, block, theme) {
 // The Poly Haven models a theme's props use, and where each one's glTF lives.
 export function propModels(theme) {
   const ids = new Set();
-  for (const set of theme?.props?.sets ?? []) for (const it of set) if (!PROCEDURAL.has(it.m)) ids.add(it.m);
+  for (const set of [...(theme?.props?.sets ?? []), ...(theme?.props?.compact ?? [])]) for (const it of set) if (!PROCEDURAL.has(it.m)) ids.add(it.m);
   return [...ids].map((id) => ({ id, url: `/assets/props/${id}/${id}.gltf` }));
 }

@@ -82,6 +82,8 @@ const hazardArt = createHazardArt(gfx.scene, {
 let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
 
 const enemies = createEnemies(gfx.scene, {
+  // Angels and the fox walk round the corner props as the player does.
+  canPass: (level, x0, z0, x, z, r) => clearOfProps(level, x0, z0, x, z, r),
   onDamage(amount) {
     if (!playing) return;
     player.hp = Math.max(0, player.hp - amount);
@@ -643,7 +645,8 @@ function tickGod(now) {
 
 // ---------- the player ----------
 // Props in room corners (themes.js roomProps, drawn by render.js) can't be
-// walked through. They stand in corner cells away from every door and clear
+// walked through (by the player or by enemies). They stand in corner cells,
+// compact beside a doorway, never in one, and clear
 // of the cell's centre, so they never cut a way off; a move that ends inside
 // one is refused only if it goes deeper, so nobody can be caught in one.
 const propMemo = new WeakMap(); // block -> { sig, list }
