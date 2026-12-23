@@ -275,7 +275,7 @@ export function createRenderer(canvas) {
     const glow = new THREE.PointLight(0x3dff7d, 14, 9, 2);
     glow.position.y = 1.5;
     g.add(pad, ring, beam, glow);
-    g.userData = { born: performance.now(), pad, ring };
+    g.userData = { born: performance.now(), pad, ring, block: wayUp.block };
     g.position.set(wayUp.i * CELL, 0, wayUp.j * CELL);
     g.scale.setScalar(0.01);
     scene.add(g);
@@ -394,7 +394,22 @@ export function createRenderer(canvas) {
     return scratch.toDataURL('image/jpeg', 0.7);
   }
 
-  function capture(player) {
+  // hide: { blocks: Set of block ids, objects: [Object3D] } kept out of both
+  // pictures (an unfound hidden road); visibility is restored afterwards.
+  function capture(player, { blocks = new Set(), objects = [] } = {}) {
+    const hidden = [...objects];
+    for (const id of blocks) if (blockMeshes.has(id)) hidden.push(blockMeshes.get(id).group);
+    if (wayUpMesh && blocks.has(wayUpMesh.userData.block)) hidden.push(wayUpMesh);
+    const was = hidden.map((o) => o.visible);
+    hidden.forEach((o) => (o.visible = false));
+    try {
+      return snapBoth(player);
+    } finally {
+      hidden.forEach((o, k) => (o.visible = was[k]));
+    }
+  }
+
+  function snapBoth(player) {
     const eyeCam = camera.clone();
     eyeCam.aspect = CAPTURE_W / CAPTURE_H;
     eyeCam.updateProjectionMatrix();

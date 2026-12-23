@@ -281,6 +281,17 @@ export function sealByGod(level, fork, playerCell) {
   return settle(level, fork, keep, 'sealed_by_god');
 }
 
+// The blocks of the open fork's hidden road while the player hasn't found it
+// (its entrance still disguised). The map, the block count and GOD's-eye
+// capture keep these out: Lucifer's question is the only clue.
+export function unfoundBlocks(level) {
+  const ids = new Set();
+  for (const r of level.openFork?.routes ?? []) {
+    if (findExit(level, r.exitId)?.exit.hidden) { ids.add(r.corridorId); ids.add(r.roomId); }
+  }
+  return ids;
+}
+
 // Covenant: can the player still reach the way up, or an open exit a road fits through?
 export function hasWayForward(level, playerCell) {
   const dist = pathDistances(level, playerCell);

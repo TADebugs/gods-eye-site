@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, findExit, openExits, spawnCell, toCell } from './grid.js';
 import { createRenderer, SLAM_MS } from './render.js';
 import {
-  applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, scheduleForLevel, sealByGod,
+  applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, scheduleForLevel, sealByGod, unfoundBlocks,
 } from './forks.js';
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
@@ -218,7 +218,12 @@ async function look(now, reason) {
   $('eye-label').textContent = 'GOD IS LOOKING';
   $('eye-sub').textContent = reason === 'edge' ? 'you stood at the edge' : 'through your eyes, and his';
   $('fx-look').classList.add('on');
-  const views = gfx.capture(player);
+  // An unfound hidden road (and anything in it) stays out of both captures.
+  const unfound = unfoundBlocks(run.level);
+  const views = gfx.capture(player, {
+    blocks: unfound,
+    objects: enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh),
+  });
   uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
   $('frame-player').src = views.player;
   $('frame-god').src = views.god;
@@ -485,7 +490,8 @@ function executePlan(plan, lookAt = performance.now()) {
   if (earned && !level.wayUp && !level.openFork && wayUpHere()) applied.push({ summary: 'THE COVENANT put the way up in your room', ok: true });
   syncWayUp();
 
-  const lastNew = fork?.routes[0].roomId ?? null;
+  // 'new' spawns go to a road the player can see that isn't the way-up road.
+  const lastNew = fork?.routes.find((r) => !findExit(level, r.exitId)?.exit.hidden && r.id !== fork.wayUpRoute)?.roomId ?? null;
   for (const s of plan.spawns ?? []) {
     const here = blockAt(level, ...toCell(player.x, player.z)) ?? 'B1';
     const block = s.block === 'new' ? lastNew ?? here : level.blocks.some((b) => b.id === s.block) ? s.block : here;
@@ -617,15 +623,6 @@ function svgEl(tag, attrs) {
   return el;
 }
 
-// Blocks of a hidden road the player hasn't found: the map keeps them dark.
-function unfoundBlocks(level) {
-  const ids = new Set();
-  for (const r of level.openFork?.routes ?? []) {
-    if (findExit(level, r.exitId)?.exit.hidden) { ids.add(r.corridorId); ids.add(r.roomId); }
-  }
-  return ids;
-}
-
 function bounds(level, skip = new Set()) {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const b of level.blocks) {
@@ -670,7 +667,8 @@ function updateMap(now) {
   const svg = $('minimap');
   if (mapDirty || now % 1000 < 20) {
     drawLevelInto(svg, run.level, now, true);
-    $('map-count').textContent = `${run.level.blocks.length} BLOCK${run.level.blocks.length === 1 ? '' : 'S'}`;
+    const count = run.level.blocks.length - unfoundBlocks(run.level).size;
+    $('map-count').textContent = `${count} BLOCK${count === 1 ? '' : 'S'}`;
     mapDirty = false;
   }
   const p = svg.querySelector('#m-player');

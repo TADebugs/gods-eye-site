@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createLevel, findExit, openExits, pathDistances, blockAt, splitWall, routeRects, rectFree, DIRS } from '../src/play/grid.js';
 import {
   pickLayout, planFork, repairFork, applyFork, routeAt, commitIfEntered, sealByGod,
-  hasWayForward, placeWayUpOnFork, relocateWayUp, placeWayUpHere, scheduleForLevel,
+  hasWayForward, placeWayUpOnFork, relocateWayUp, placeWayUpHere, scheduleForLevel, unfoundBlocks,
 } from '../src/play/forks.js';
 
 // Small seeded PRNG so every run is the same.
@@ -427,4 +427,20 @@ test('scheduleForLevel: a callback scheduled on one level is a no-op after the l
   const fresh = scheduleForLevel(epoch, (x) => calls.push(x));
   fresh('d');
   assert.deepEqual(calls, ['a', 'd']);
+});
+
+test('unfoundBlocks: an unfound hidden road\'s blocks until it is found or the fork settles', () => {
+  const level = createLevel(1);
+  assert.equal(unfoundBlocks(level).size, 0);
+  const plan = planFork(level, [0, 0], { layout: 'one_hidden', rng: mulberry32(7) });
+  assert.equal(plan.layout, 'one_hidden');
+  const fork = applyFork(level, plan, { rng: mulberry32(8) });
+  const hidden = fork.routes.find((r) => r.hidden);
+  const shown = fork.routes.find((r) => !r.hidden);
+  assert.deepEqual([...unfoundBlocks(level)].sort(), [hidden.corridorId, hidden.roomId].sort());
+  findExit(level, hidden.exitId).exit.hidden = false; // the player found it
+  assert.equal(unfoundBlocks(level).size, 0);
+  findExit(level, hidden.exitId).exit.hidden = true;
+  commitIfEntered(level, cellAtDepth(level, shown, 2)); // the hidden road is sealed away
+  assert.equal(unfoundBlocks(level).size, 0);
 });
