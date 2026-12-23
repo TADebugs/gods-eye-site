@@ -368,6 +368,31 @@ export function nextStep(level, from, to) {
   return null;
 }
 
+// The enemies' flow field: walking distances to the player's cell, computed
+// once each time that cell (or the level's open edges) changes, instead of a
+// search per enemy per frame.
+export const flowField = (level, playerCell) => pathDistances(level, playerCell);
+
+// The next cell from `from` toward the field's goal: the neighbour (through an
+// open edge) with the smallest distance, the first in DIRS order on a tie,
+// which is the step nextStep's search finds. The goal cell itself is its own
+// step; a cell the goal can't be reached from has none (null).
+export function flowStep(level, field, from) {
+  const d = field.get(key(from[0], from[1]));
+  if (d === undefined) return null;
+  if (d === 0) return [from[0], from[1]];
+  let best = null;
+  let bestD = d;
+  for (const { di, dj } of Object.values(DIRS)) {
+    const nb = [from[0] + di, from[1] + dj];
+    const nd = field.get(key(nb[0], nb[1]));
+    if (nd === undefined || nd >= bestD || !isOpen(level, from, nb)) continue;
+    best = nb;
+    bestD = nd;
+  }
+  return best;
+}
+
 // Where an angel appears in a block: the cell nearest the player on foot,
 // but never within 5 m of them (the Covenant). Falls back to the nearest
 // such cell anywhere in the level.

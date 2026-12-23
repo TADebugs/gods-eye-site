@@ -3,7 +3,21 @@
 // Tanmay's design (white 2 HP, red 5 HP, fox drop heals to full).
 import * as THREE from 'three';
 import { cloneModel, fitModel } from './models.js';
-import { CELL, blockAt, canStand, lineOfSight, nextStep, toCell, toWorld } from './grid.js';
+import { CELL, blockAt, canStand, flowField, flowStep, lineOfSight, toCell, toWorld } from './grid.js';
+
+// Scratch vectors (the frame loop allocates nothing per enemy).
+const tmpTo = new THREE.Vector3();
+const tmpFwd = new THREE.Vector3();
+const tmpRed = new THREE.Vector3();
+
+// On High one spot light casts shadows. An angel's robe, hood and wings cast
+// them; its hands, head, eyes and halo don't (small, and they would only
+// speckle the robe). userData.noShadow marks what doesn't.
+const ANGEL_SHADOW_PARTS = new Set(['robe', 'hood', 'wing_L', 'wing_R']);
+const castsShadow = (o) => o.isMesh && !o.userData.noShadow;
+// The model angel's culling sphere, in its own frame (metres): wings out to
+// ±1.6 m and flapping, hands up to 3 m mid-reveal, the halo at 2.5 m.
+const ANGEL_BOUNDS = new THREE.Sphere(new THREE.Vector3(0, 1.25, 0), 2.4);
 
 export const RULES = {
   white: { speed: 3, reach: 1.7, damage: 2, cooldown: 1.5, max: 3 },
@@ -65,7 +79,7 @@ function lerpGlow(glow, pos, k) {
   glow.color.lerpColors(GLOW.white.color, GLOW.red.color, k);
   glow.intensity = THREE.MathUtils.lerp(GLOW.white.intensity, GLOW.red.intensity, k);
   glow.distance = THREE.MathUtils.lerp(GLOW.white.distance, GLOW.red.distance, k);
-  glow.offset.set(...pos.white).lerp(new THREE.Vector3(...pos.red), k);
+  glow.offset.set(...pos.white).lerp(tmpRed.set(...pos.red), k);
   glow.priority = k > 0 ? ACCENT_PRIORITY.red : ACCENT_PRIORITY.glow; // its light is the reveal: it wins a slot
 }
 const lerpHex = (target, a, b, k) => target.setHex(a).lerp(new THREE.Color(b), k);
@@ -88,6 +102,7 @@ function angelMesh(look) {
   hood.scale.set(1, 1.2, 1.1);
   const face = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), shadow);
   face.position.set(0, 1.94, 0.02);
+  face.userData.noShadow = true;
   g.add(robe, hood, face);
 
   // Arms: white angels cover their face, the red angel stares.
@@ -108,6 +123,7 @@ function angelMesh(look) {
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.62, 4, 8), robeMat);
     const hand = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), robeMat);
     posed(arm, hand, side, red ? 1 : 0);
+    arm.userData.noShadow = hand.userData.noShadow = true;
     g.add(arm, hand);
     arms.push([arm, hand, side]);
   }
@@ -138,6 +154,7 @@ function angelMesh(look) {
   const halo = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.018, 6, 40), new THREE.MeshBasicMaterial({ color: red ? 0xff3b2a : 0xffe2a0 }));
   halo.rotation.x = Math.PI / 2 - 0.25;
   halo.position.set(0, 2.42, 0.06);
+  halo.userData.noShadow = true;
   g.add(halo);
 
   let eyeMat = null;
@@ -147,6 +164,7 @@ function angelMesh(look) {
       const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), eyeMat);
       eye.scale.set(1.6, 0.7, 1);
       eye.position.set(side * 0.06, 1.97, -0.17);
+      eye.userData.noShadow = true;
       g.add(eye);
     }
   }
@@ -209,6 +227,27 @@ function angelMaterials(model, red) {
   return mats;
 }
 
+// Clones come with culling off (models.js; right for the skinned fox). The
+// angel isn't skinned: each part gets one sphere round the whole angel, in
+// that part's own frame (set once per shared geometry), and culling back on,
+// so an angel behind a wall or the player isn't drawn.
+const culledGeometry = new WeakSet();
+function cullAngel(root) {
+  root.updateMatrixWorld(true);
+  const toRoot = new THREE.Matrix4();
+  const rootInv = root.matrixWorld.clone().invert();
+  root.traverse((o) => {
+    if (!o.isMesh || o.isSkinnedMesh) return;
+    if (!culledGeometry.has(o.geometry)) {
+      toRoot.multiplyMatrices(rootInv, o.matrixWorld);
+      const sphere = ANGEL_BOUNDS.clone().applyMatrix4(toRoot.clone().invert());
+      o.geometry.boundingSphere = sphere;
+      culledGeometry.add(o.geometry);
+    }
+    o.frustumCulled = true;
+  });
+}
+
 function angelModel(model, look) {
   const red = look === 'red';
   const { root, mixer, actions } = cloneModel(model);
@@ -237,7 +276,9 @@ function angelModel(model, look) {
     // Hands: weep (white) or lower (red) shape key; only the reveal blends them.
     if (o.morphTargetDictionary && o.morphTargetInfluences) hands = o;
     if (o.name.startsWith('wing_')) o.scale.setScalar(ANGEL_WING_SCALE);
+    o.userData.noShadow = !ANGEL_SHADOW_PARTS.has(o.name);
   });
+  cullAngel(root);
   pose(red ? 1 : 0);
   const turn = new THREE.Group();
   turn.rotation.y = Math.PI; // the game's enemies face -Z
@@ -408,7 +449,7 @@ export function createEnemies(scene, hooks) {
     const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0, reveal: disguised ? { phase: 'hidden', at: 0 } : null };
     mesh.traverse((o) => {
       o.userData.enemy = enemy;
-      if (o.isMesh) o.castShadow = true; // the High-only shadow light (render.js)
+      if (o.isMesh) o.castShadow = castsShadow(o); // the High-only shadow light (render.js)
     });
     list.push(enemy);
     return enemy;
@@ -464,9 +505,9 @@ export function createEnemies(scene, hooks) {
 
   // The red gaze test: within sight, inside the cone ahead of the camera, in clear view.
   function seesFace(enemy, camera, level, player) {
-    const to = new THREE.Vector3(enemy.x, 1.95, enemy.z).sub(camera.position);
+    const to = tmpTo.set(enemy.x, 1.95, enemy.z).sub(camera.position);
     const dist = to.length();
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const forward = tmpFwd.set(0, 0, -1).applyQuaternion(camera.quaternion);
     const angle = THREE.MathUtils.radToDeg(forward.angleTo(to.normalize()));
     return dist < RULES.red.sight && angle < RULES.red.gazeCone && lineOfSight(level, player.x, player.z, enemy.x, enemy.z);
   }
@@ -488,12 +529,27 @@ export function createEnemies(scene, hooks) {
     enemy.mesh.rotation.y += turn * Math.min(1, dt * 8);
   }
 
-  function chaseTarget(level, enemy, player) {
-    if (lineOfSight(level, enemy.x, enemy.z, player.x, player.z)) return [player.x, player.z];
-    const next = nextStep(level, toCell(enemy.x, enemy.z), toCell(player.x, player.z));
+  // The way to the player, shared by every hunter: one flow field (grid.js),
+  // recomputed when the player changes cell or the level's open edges change
+  // (a build, a seal), and at least once a second.
+  let flow = null; // { level, i, j, open, cells, at, field }
+  function flowTo(level, player, now) {
+    const [i, j] = toCell(player.x, player.z);
+    const f = flow;
+    if (!f || f.level !== level || f.i !== i || f.j !== j || f.open !== level.open.size || f.cells !== level.cells.size || now - f.at > 1000) {
+      flow = { level, i, j, open: level.open.size, cells: level.cells.size, at: now, field: flowField(level, [i, j]) };
+    }
+    return flow.field;
+  }
+  const chase = [0, 0];
+  function chaseTarget(level, enemy, player, now) {
+    if (lineOfSight(level, enemy.x, enemy.z, player.x, player.z)) { chase[0] = player.x; chase[1] = player.z; return chase; }
+    const next = flowStep(level, flowTo(level, player, now), toCell(enemy.x, enemy.z));
     if (!next) return null;
     const w = toWorld(next[0], next[1]);
-    return [w.x, w.z];
+    chase[0] = w.x;
+    chase[1] = w.z;
+    return chase;
   }
 
   function update(dt, now, level, player, camera, reduced) {
@@ -590,7 +646,7 @@ export function createEnemies(scene, hooks) {
         // GOD's angels always know where you are: they hunt along the
         // corridors from anywhere in the dungeon, not only within sight.
         if (dist > 1.1) {
-          const target = chaseTarget(level, enemy, player);
+          const target = chaseTarget(level, enemy, player, now);
           if (target) step(enemy, level, target[0], target[1], r.speed, dt);
         }
         if (!disguise && dist < r.reach && now - enemy.lastHit > r.cooldown * 1000) {
@@ -617,7 +673,7 @@ export function createEnemies(scene, hooks) {
 
   // Strike (Enter, click or F): a 10 m ray from the eye; any enemy it touches is destroyed (PlayerAttack.cs).
   function strike(camera) {
-    raycaster.set(camera.position, new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion));
+    raycaster.set(camera.position, tmpFwd.set(0, 0, -1).applyQuaternion(camera.quaternion));
     raycaster.far = 10;
     const hits = raycaster.intersectObjects(list.map((e) => e.mesh), true);
     const enemy = hits[0]?.object.userData.enemy;
@@ -646,6 +702,7 @@ export function createEnemies(scene, hooks) {
   }
 
   function clear() {
+    flow = null;
     for (const e of [...list]) remove(e);
     for (const p of pickups) { scene.remove(p.mesh); hooks.accents?.delete(p.mesh.userData.accent); }
     pickups.length = 0;
@@ -689,7 +746,7 @@ export function createEnemies(scene, hooks) {
     for (const m of out) m.userData.reveal?.(0.5); // the reveal's temporary materials
     out.push(foxMesh(), healthMesh());
     if (models.fox) out.push(foxModel(models.fox));
-    for (const m of out) m.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    for (const m of out) m.traverse((o) => { if (o.isMesh) o.castShadow = castsShadow(o); });
     return out;
   }
 
