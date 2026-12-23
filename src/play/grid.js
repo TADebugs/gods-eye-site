@@ -40,7 +40,7 @@ export function createLevel(number) {
 function makeExits(block, sides) {
   for (const dir of sides) {
     const cell = sideMiddle(block, dir);
-    block.exits.push({ id: `${block.id}.${dir}`, dir, cell, state: 'potential', to: null });
+    block.exits.push({ id: `${block.id}.${dir}`, dir, cell, state: 'potential', to: null, hidden: false, forkRoute: null });
   }
 }
 
@@ -82,7 +82,7 @@ function addCorridor(level, start, dir, length, deadEnd) {
     length, dir, deadEnd, cells: [], exits: [], bornAt: performance.now(),
   };
   claim(level, block);
-  if (!deadEnd) block.exits.push({ id: `${block.id}.${dir}`, dir, cell: end, state: 'potential', to: null });
+  if (!deadEnd) block.exits.push({ id: `${block.id}.${dir}`, dir, cell: end, state: 'potential', to: null, hidden: false, forkRoute: null });
   return block;
 }
 
@@ -130,6 +130,66 @@ function connect(level, from, exit, newBlock, n) {
   exit.to = newBlock.id;
   level.open.add(edgeKey(exit.cell, n));
   newBlock.entry = { from: from.id, cell: n, dir: DIRS[exit.dir].opposite };
+}
+
+// Split a room wall's middle exit into two potential exits, one cell either side
+// of the middle. L and R are as seen from inside the room facing that wall.
+const SPLIT = { N: [[-1, 0], [1, 0]], S: [[1, 0], [-1, 0]], E: [[0, -1], [0, 1]], W: [[0, 1], [0, -1]] };
+export function splitWall(level, blockId, dir) {
+  const block = level.blocks.find((b) => b.id === blockId);
+  if (!block || !SPLIT[dir] || (dir === 'N' || dir === 'S' ? block.w : block.h) < 3) return null;
+  const at = block.exits.findIndex((e) => e.id === `${block.id}.${dir}`);
+  if (at < 0 || block.exits[at].state !== 'potential') return null;
+  const mid = block.exits[at].cell;
+  const pair = [['L', SPLIT[dir][0]], ['R', SPLIT[dir][1]]].map(([side, [di, dj]]) => ({
+    id: `${block.id}.${dir}.${side}`, dir, cell: [mid[0] + di, mid[1] + dj], state: 'potential', to: null, hidden: false, forkRoute: null,
+  }));
+  block.exits.splice(at, 1, ...pair);
+  return pair;
+}
+
+// Build a corridor and then a room from a potential exit, all or nothing: every
+// cell is checked free before anything is claimed.
+export function buildRoute(level, exitId, corridorLength, roomSize) {
+  const found = findExit(level, exitId);
+  if (!found || found.exit.state !== 'potential') return { ok: false, note: `no open exit ${exitId}` };
+  const { block: from, exit } = found;
+  const length = clampInt(corridorLength, 2, 7, 3);
+  const size = clampInt(roomSize, 3, 5, 4);
+  const { di, dj } = DIRS[exit.dir];
+  const n = [exit.cell[0] + di, exit.cell[1] + dj];
+  const end = [n[0] + di * (length - 1), n[1] + dj * (length - 1)];
+  const rn = [end[0] + di, end[1] + dj];
+  const horizontal = di !== 0;
+  const c0 = [Math.min(n[0], end[0]), Math.min(n[1], end[1])];
+  if (!rectFree(level, c0[0], c0[1], horizontal ? length : 1, horizontal ? 1 : length)) return { ok: false, note: `no room for a corridor at ${exitId}` };
+  const [i0, j0] = roomRect(rn, exit.dir, size);
+  if (!rectFree(level, i0, j0, size, size)) return { ok: false, note: `no room for a room at the end of ${exitId}` };
+  const corridor = addCorridor(level, n, exit.dir, length, false);
+  connect(level, from, exit, corridor, n);
+  const room = addRoom(level, i0, j0, size, DIRS[exit.dir].opposite);
+  connect(level, corridor, corridor.exits[0], room, rn);
+  return { ok: true, corridor, room, note: null };
+}
+
+// Take blocks out of the level: free their cells, close every edge touching
+// them, and put any exit that led into them back to 'potential'.
+export function removeBlocks(level, ids) {
+  const gone = new Set(ids);
+  for (const block of level.blocks) {
+    if (!gone.has(block.id)) continue;
+    for (const [i, j] of block.cells) {
+      for (const { di, dj } of Object.values(DIRS)) level.open.delete(edgeKey([i, j], [i + di, j + dj]));
+      level.cells.delete(key(i, j));
+    }
+  }
+  for (let k = level.blocks.length - 1; k >= 0; k--) if (gone.has(level.blocks[k].id)) level.blocks.splice(k, 1);
+  for (const block of level.blocks) {
+    for (const exit of block.exits) {
+      if (exit.to && gone.has(exit.to)) { exit.state = 'potential'; exit.to = null; }
+    }
+  }
+  if (level.wayUp && gone.has(level.wayUp.block)) level.wayUp = null;
 }
 
 // Apply one build order. Returns { ok, block?, note } and never throws.
