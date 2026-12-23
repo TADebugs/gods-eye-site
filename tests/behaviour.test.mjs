@@ -166,3 +166,23 @@ test('waiting enemies count toward counts()', () => {
   en.spawn('fox', [7, 0], 0, { waitIn: 'B3' });
   assert.deepEqual(en.counts(), { white: 1, red: 0, fox: 1 });
 });
+
+test('a waiting red angel in view does not freeze the player until it wakes', () => {
+  const level = sample();
+  const scene = new THREE.Scene();
+  let froze = 0;
+  const en = createEnemies(scene, { onDamage() {}, onKill() {}, onSummon() {}, onHeal() {}, onFreeze: () => froze++, onWake() {} });
+  const camera = new THREE.PerspectiveCamera();
+  const look = (x) => { camera.position.set(x, 1.7, 0); camera.lookAt(18, 1.95, 0); camera.updateMatrixWorld(); };
+  en.spawn('red', [6, 0], 0, { waitIn: 'B3' });
+  let now = 0;
+  const run = (player, seconds) => {
+    look(player.x);
+    for (let f = 0; f < seconds * 60; f++) { now += 1000 / 60; en.update(1 / 60, now, level, player, camera, true); }
+  };
+  run({ x: 15, z: 0, hp: 100 }, 2);
+  assert.equal(froze, 0, 'statue red angel froze the player');
+  assert.equal(en.frozen(now), false);
+  run({ x: 17, z: 0, hp: 100 }, 1);
+  assert.ok(froze >= 1, 'awake red angel never froze the player');
+});

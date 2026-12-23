@@ -225,7 +225,7 @@ export function createEnemies(scene, hooks) {
     // Red angel gaze: meeting its eyes freezes you, not it.
     if (!frozen && now >= freezeCooldownUntil && now - lastGaze > 100) {
       lastGaze = now;
-      const red = list.find((e) => e.type === 'red');
+      const red = list.find((e) => e.type === 'red' && !e.waitIn);
       if (red) {
         const to = new THREE.Vector3(red.x, 1.95, red.z).sub(camera.position);
         const dist = to.length();
