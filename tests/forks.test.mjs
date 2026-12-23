@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLevel, findExit, openExits, pathDistances, blockAt, splitWall, DIRS } from '../src/play/grid.js';
+import { createLevel, findExit, openExits, pathDistances, blockAt, splitWall, routeRects, rectFree, DIRS } from '../src/play/grid.js';
 import {
   pickLayout, planFork, repairFork, applyFork, routeAt, commitIfEntered, sealByGod,
   hasWayForward, placeWayUpOnFork, relocateWayUp, placeWayUpHere,
@@ -25,6 +25,14 @@ function cellAtDepth(level, route, depth) {
   const { di, dj } = DIRS[c.dir];
   return [c.entry.cell[0] + di * (depth - 1), c.entry.cell[1] + dj * (depth - 1)];
 }
+// What the planner's lookahead promises: the room has a potential exit a whole
+// road (corridor 2-5, room 3-5) fits through. Stricter than hasWayForward,
+// which counts spare exits anywhere in the level.
+const roomLeadsOn = (level, roomId) => block(level, roomId).exits.some((e) => e.state === 'potential'
+  && [2, 3, 4, 5].some((l) => [3, 4, 5].some((s) => {
+    const r = routeRects(e, l, s);
+    return [r.corridor, r.room].every((x) => rectFree(level, x.i0, x.j0, x.w, x.h));
+  })));
 const sealOthers = (level, keep) => {
   for (const e of block(level, 'B1').exits) if (!keep.includes(e.id)) e.state = 'sealed';
 };
@@ -343,6 +351,7 @@ test('never stuck: 200 seeds x 12 forks with random commits keep a way forward a
         assert.notEqual(res.sealed.exitId, res.chosen.exitId);
         assert.equal(level.wayUp, null);
         assert.equal(hasWayForward(level, player), true, `seed ${seed} fork ${n}: stuck after a seal`);
+        assert.ok(roomLeadsOn(level, res.chosen.roomId), `seed ${seed} fork ${n}: the chosen road ends in a dead end`);
       }
       if (rng() < 0.6) player = centre(level, res.chosen.roomId);
     }
@@ -366,11 +375,39 @@ test('a seal never leaves the player stuck, even in a crowded level near the edg
       const pick = fork.routes[Math.floor(rng() * fork.routes.length)];
       player = cellAtDepth(level, pick, 2);
       const res = commitIfEntered(level, player);
-      if (res.sealed) assert.equal(hasWayForward(level, player), true, `seed ${seed} fork ${n}`);
+      if (res.sealed) {
+        assert.equal(hasWayForward(level, player), true, `seed ${seed} fork ${n}`);
+        assert.ok(roomLeadsOn(level, res.chosen.roomId), `seed ${seed} fork ${n}: the chosen road ends in a dead end`);
+      }
       player = centre(level, res.chosen.roomId);
     }
     const far = Math.max(...[...level.cells.keys()].map((k) => Math.max(...k.split(',').map((v) => Math.abs(Number(v))))));
     reachedEdge ||= far >= 38;
   }
   assert.ok(reachedEdge, 'no run reached the edge of the level');
+});
+
+test('a road that would end in a dead-end room is never planned or applied', () => {
+  // B1 keeps two exits: E (open country) and N.L, which leads into a pocket
+  // that holds exactly one corridor of 2 and a room of 3, walled in on every side.
+  const level = createLevel(1);
+  splitWall(level, 'B1', 'N');
+  sealOthers(level, ['B1.N.L', 'B1.E']);
+  const pocket = new Set(['-1,-2', '-1,-3']);
+  for (let i = -3; i <= -1; i++) for (let j = -6; j <= -4; j++) pocket.add(`${i},${j}`);
+  for (let i = -12; i <= 0; i++) for (let j = -12; j <= -2; j++) if (!pocket.has(`${i},${j}`)) level.cells.set(`${i},${j}`, 'X');
+  // The pocket road itself fits; only its room is a dead end.
+  const r = routeRects({ id: 'B1.N.L', dir: 'N', cell: [-1, -1] }, 2, 3);
+  assert.ok([r.corridor, r.room].every((x) => rectFree(level, x.i0, x.j0, x.w, x.h)));
+
+  const plan = planFork(level, [0, 0], { layout: 'two_walls', rng: mulberry32(16), prefer: ['B1.N.L', 'B1.E'] });
+  assert.ok(plan.routes.every((x) => x.exitId !== 'B1.N.L'), plan.routes.map((x) => x.exitId).join());
+  const asked = repairFork(level, [0, 0], { routes: [{ exit: 'B1.N.L', length: 2, room_size: 3 }, { exit: 'B1.E', length: 2, room_size: 3 }] }, { rng: mulberry32(17) });
+  assert.ok(asked.routes.every((x) => x.exitId !== 'B1.N.L'), asked.routes.map((x) => x.exitId).join());
+
+  const cells = level.cells.size;
+  const deadEnd = { layout: 'two_walls', routes: [{ id: 'A', exitId: 'B1.N.L', length: 2, roomSize: 3 }, { id: 'B', exitId: 'B1.E', length: 2, roomSize: 3 }] };
+  assert.equal(applyFork(level, deadEnd), null);
+  assert.equal(applyFork(level, { layout: 'forced', routes: [deadEnd.routes[0]] }), null);
+  assert.equal(level.cells.size, cells);
 });
