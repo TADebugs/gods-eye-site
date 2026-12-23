@@ -20,10 +20,10 @@ God's Eye is a Unity game where an AI is the architect and ruler of the dungeon.
 
 | | Keyboard and mouse | Touch |
 |---|---|---|
-| Move | W A S D or arrow keys (Q / E turn) | arrow pad |
-| Look | drag | drag |
+| Move | W A S D or arrow keys (Q / E turn) | joystick (bottom left) |
+| Look | click to capture the mouse, Esc to release (drag if the page can't lock) | drag |
 | Jump | Space | JUMP |
-| Strike | Enter, click or F | STRIKE |
+| Strike | Enter, F, or click while captured | STRIKE |
 | Bigger map | M | |
 
 ## Enemies

@@ -390,3 +390,18 @@ export function respawnPoint(level, hazard) {
   }
   return best ?? [0, 0];
 }
+
+// The game was paused for ms: a dropping tile's countdown and a saw's grace
+// period resume where they stopped, so a 400 ms tile warning isn't spent
+// during the pause and the tile doesn't drop on the first frame back.
+// (Spikes, saw blades and moving floors run on a phase of `now`: they just
+// carry on from wherever their cycle is.)
+export function shiftHazards(level, ms) {
+  if (!(ms > 0)) return;
+  for (const h of level?.hazards ?? []) {
+    const st = h.state;
+    if (!st) continue;
+    for (const t of st.tiles ?? []) if (t.touchedAt !== null) t.touchedAt += ms;
+    for (const k of ['cool0', 'cool1']) if (Number.isFinite(st[k])) st[k] += ms;
+  }
+}

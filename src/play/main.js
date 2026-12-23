@@ -8,11 +8,11 @@ import { createEnemies, RULES } from './enemies.js';
 import { loadModels, whiten } from './models.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
-import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
+import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, shiftHazards, stepHazards } from './hazards.js';
 import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
-import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, placeBooby, removeBoobiesIn, stepBooby } from './booby.js';
+import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, placeBooby, removeBoobiesIn, shiftBoobies, stepBooby } from './booby.js';
 import { createBoobyArt } from './booby-art.js';
 import { readQuality, stepQuality } from './quality.js';
 import { createClaws } from './claws.js';
@@ -266,7 +266,12 @@ function ascend() {
     $('fx-look').classList.remove('on');
     setText('lucifer', 'Do you think GOD will build the same way twice?', 7000);
     // How to Play opened during the climb: the new level waits behind it.
-    if (menuOpen()) pausedAt = performance.now();
+    // The tab went hidden, or the mouse lock was lost (Esc) while nothing could
+    // pause: the new level waits behind "click to resume", and its clocks (GOD's
+    // first look, the 3-minute timer) start when the player comes back.
+    const now = performance.now();
+    if (menuOpen()) pausedAt = now;
+    else if (document.hidden || (lockWorks === true && !locked)) { playing = true; pauseGame(now, true); }
     else playing = true;
   }, 1100);
 }
@@ -1283,6 +1288,8 @@ function shiftClocks(ms) {
   if (run.level?.openFork) run.level.openFork.openedAt += ms;
   if (falling) falling.at += ms;
   for (const t of uiTimers.values()) t.at += ms;
+  shiftHazards(run.level, ms); // a dropping tile's 0.4 s warning, a saw's grace
+  shiftBoobies(run.level, ms); // a dart plate's 0.25 s click, re-arms, a fired trap's sequence
 }
 function pauseGame(now, overlay) {
   if (!playing) return;
@@ -1303,7 +1310,8 @@ function resumeGame(now) {
 
 // ---- pointer lock ----
 let locked = false;
-let lockWorks = null; // null: not tried; true: a lock was granted once; false: refused before ever working (drag-look)
+let lockWorks = null; // null: not settled; true: a lock was granted once; false: this page can't lock (drag-look)
+let lockRefusals = 0; // refusals in a row before any lock was granted
 let lockPending = false;
 let lockByPromise = false; // this browser answers requestPointerLock with a promise
 let skipLockMoves = 0; // the first move after locking can carry a huge jump
@@ -1318,14 +1326,24 @@ function requestLock() {
   p.catch((err) => (err?.name === 'NotSupportedError' ? ask() : Promise.reject(err)))
     .catch(lockRefused);
 }
-function lockRefused() {
+// One refusal may be a fluke (a click the browser didn't count as a gesture,
+// Chrome's pause of about a second after Esc): the next click tries again.
+// Drag-look takes over only when this page can't lock: a WrongDocumentError
+// (an iframe without allow-pointer-lock), no lock even without raw input, or
+// two refusals in a row before any lock was granted. Once a lock has worked it
+// is never given up.
+const LOCK_IMPOSSIBLE = new Set(['WrongDocumentError', 'NotSupportedError']);
+function lockRefused(err) {
   lockPending = false;
   if (lockWorks !== true) {
-    lockWorks = false;
-    document.body.classList.add('drag-look');
+    lockRefusals++;
+    if (LOCK_IMPOSSIBLE.has(err?.name) || lockRefusals >= 2) {
+      lockWorks = false;
+      document.body.classList.add('drag-look');
+      $('look-how').textContent = 'DRAG';
+    }
   }
-  // A refusal right after Esc (Chrome waits about a second) keeps the overlay
-  // up for another click; a page that can't lock at all just resumes.
+  // The overlay stays up for another click unless the page can't lock at all.
   if (!$('resume').hidden && lockWorks === false) resumeGame(performance.now());
 }
 document.addEventListener('pointerlockerror', () => { if (lockPending && !lockByPromise) lockRefused(); });
@@ -1335,6 +1353,7 @@ document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === view) {
     locked = true;
     lockWorks = true;
+    lockRefusals = 0;
     skipLockMoves = 1;
     document.body.classList.remove('drag-look');
     if (pausedAt !== null && !menuOpen()) resumeGame(performance.now()); // the resume overlay's click
@@ -1377,8 +1396,15 @@ addEventListener('keyup', (e) => {
   if (k) keys.delete(k);
 });
 addEventListener('blur', clearInput);
-addEventListener('contextmenu', clearInput);
-view.addEventListener('contextmenu', (e) => e.preventDefault());
+// A context menu can swallow the keyup of a held key, so it lets go of the
+// keys, and only the keys. Android fires contextmenu for a finger held still
+// for about half a second (a thumb resting on the stick, a look finger
+// pausing): that must never drop a finger, so touch is left alone entirely.
+addEventListener('contextmenu', (e) => {
+  if (touchOnly || e.pointerType === 'touch' || e.pointerType === 'pen') return;
+  keys.clear();
+});
+for (const el of [view, document.querySelector('.touch')]) el.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   clearInput();

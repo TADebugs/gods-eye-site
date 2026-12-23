@@ -36,11 +36,12 @@ button:focus-visible, a:focus-visible { outline: 2px solid #fff; outline-offset:
 .fx-claws .claw { position: absolute; overflow: visible; filter: drop-shadow(0 0 3px #000a); }
 .fx-look { background: radial-gradient(circle at 50% 50%, transparent 0 34%, #000 35%); transform: scale(2.4); transition: opacity .2s, transform .5s ease; }
 .fx-look.on { opacity: .82; transform: scale(1); }
-/* Paused by Esc or a hidden tab: one click (or tap) anywhere resumes. Under the header, so HOW TO PLAY still works. */
-.resume { position: fixed; z-index: 3; inset: 0; width: 100%; border: 0; background: #020505b8; color: #f2e8c9; font: 500 12px var(--mono); letter-spacing: .3em; cursor: pointer; }
+/* Paused by Esc or a hidden tab: one click (or tap) anywhere resumes. Over the touch
+   controls and the toast (z 3); under the header (z 4, later in the page), so HOW TO PLAY still works. */
+.resume { position: fixed; z-index: 4; inset: 0; width: 100%; border: 0; background: #020505b8; color: #f2e8c9; font: 500 12px var(--mono); letter-spacing: .3em; cursor: pointer; }
 .resume[hidden] { display: none; }
 
-header { position: fixed; z-index: 3; top: 0; left: 0; right: 0; height: 60px; padding: 0 3%; display: flex; align-items: center; justify-content: space-between; background: linear-gradient(#050909d9, transparent); font: 10px var(--mono); letter-spacing: .14em; }
+header { position: fixed; z-index: 4; top: 0; left: 0; right: 0; height: 60px; padding: 0 3%; display: flex; align-items: center; justify-content: space-between; background: linear-gradient(#050909d9, transparent); font: 10px var(--mono); letter-spacing: .14em; }
 .brand { color: #f2e8c9; text-decoration: none; font-size: 15px; }
 .brand span { font: 700 11px 'Space Grotesk'; letter-spacing: .16em; margin-left: 6px; }
 .level { color: var(--accent); font-size: 11px; transition: color .6s; }

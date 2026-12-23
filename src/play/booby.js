@@ -401,3 +401,17 @@ export const GOD_GLOATS = {
   decoy_up: ['It ran to the light. They always do.', 'Green was never a promise.', 'Hope is the easiest thing to build.'],
   ceiling_drop: ['No way back. As intended.', 'Forward only. I built it so.', 'It never looks up.'],
 };
+
+// The game was paused for ms: a dart plate's click (the 250 ms warning) and
+// its re-arm, and every fired trap's sequence (the hatch closing, the slab
+// falling) resume where they stopped instead of running out during the pause.
+export function shiftBoobies(level, ms) {
+  if (!(ms > 0)) return;
+  for (const b of level?.boobies ?? []) {
+    const st = b.state;
+    if (!st) continue;
+    if (Number.isFinite(st.firedAt)) st.firedAt += ms;
+    if (Number.isFinite(st.clickAt)) st.clickAt += ms;
+    if (st.armedAt > 0) st.armedAt += ms;
+  }
+}

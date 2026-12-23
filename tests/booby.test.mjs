@@ -5,7 +5,7 @@ import { createMotion } from '../src/play/player.js';
 import { placeHazard, applyDamage } from '../src/play/hazards.js';
 import { hasWayForward } from '../src/play/forks.js';
 import {
-  BOOBY_TYPES, boobyCountFor, placeBooby, stepBooby, boobyTell, applySeal, removeBoobiesIn, boobiesNearWayUp,
+  BOOBY_TYPES, boobyCountFor, placeBooby, stepBooby, boobyTell, applySeal, removeBoobiesIn, boobiesNearWayUp, shiftBoobies,
 } from '../src/play/booby.js';
 
 function mulberry32(seed) {
@@ -401,4 +401,27 @@ test('a ceiling drop seals the doorway that leads in when it fires, not a stale 
   b.exitId = 'B1.gone'; // the saved id went stale (e.g. the wall was rebuilt)
   const [from, to] = across(b, c.dir, 1.6, 1.6);
   assert.deepEqual(walk(level, from, to).seal, { exitId: 'B1.N' });
+});
+
+test('darts: a pause between the click and the volley keeps the 0.25 s warning', () => {
+  const { level, c } = setup(5);
+  const b = placeBooby(level, { type: 'darts', where: c.id }, mulberry32(5));
+  const m = createMotion();
+  const centre = toWorld(...b.cell);
+  const { di, dj } = DIRS[c.dir];
+  stepBooby(level, { x: centre.x - di * 2, z: centre.z - dj * 2 }, m, 0, 0, {});
+  const step = (now) => stepBooby(level, { x: centre.x, z: centre.z }, m, 0.05, now, {});
+  assert.equal(step(50).damage, 0, 'the click');
+  shiftBoobies(level, 10000); // paused for 10 s
+  assert.equal(step(10150).damage, 0, 'the darts flew on the first frame after the pause');
+  assert.equal(step(10320).damage, 6, 'the volley still comes when the warning is over');
+});
+
+test('shiftBoobies moves a fired trap and a re-arm on by the pause', () => {
+  const level = { boobies: [{ state: { fired: true, firedAt: 500, armedAt: 0 } }, { state: { fired: false, armedAt: 4300, clickAt: null } }] };
+  shiftBoobies(level, 1000);
+  assert.equal(level.boobies[0].state.firedAt, 1500);
+  assert.equal(level.boobies[0].state.armedAt, 0, 'never armed: left alone');
+  assert.equal(level.boobies[1].state.armedAt, 5300);
+  assert.equal(level.boobies[1].state.clickAt, null);
 });

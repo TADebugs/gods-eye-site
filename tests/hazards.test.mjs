@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLevel, buildRoute, toWorld, CELL, DIRS } from '../src/play/grid.js';
 import { createMotion, queueJump, stepMotion } from '../src/play/player.js';
-import { placeHazard, stepHazards, applyDamage } from '../src/play/hazards.js';
+import { placeHazard, stepHazards, applyDamage, shiftHazards } from '../src/play/hazards.js';
 
 const WALK = 4.4;
 const zero = () => 0;
@@ -559,4 +559,18 @@ test('fake doorway: pushing into its wall reports wrong_wall once per bump; the 
   assert.equal(step(0, 150).length, 0);
   assert.equal(step(1.1, 200).length, 1, 'a second bump counts again');
   assert.equal(step(-1.1, 250).length, 0, 'the plain wall opposite');
+});
+
+test('a pause during the 0.4 s dropping-tile warning: the tile waits out the rest after resume', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'dropping_tiles', level: 1 }, zero);
+  const k = cellK(c, h.cells[0]);
+  const on = at(c, k * CELL - 1);
+  stepHazards(level, on, createMotion(), 0.05, 100); // first contact: the warning starts
+  stepHazards(level, on, createMotion(), 0.05, 250);
+  shiftHazards(level, 10000); // paused for 10 s
+  let out = stepHazards(level, on, createMotion(), 0.05, 10300); // 200 ms of game time since contact
+  assert.ok(!has(out.events, 'fell'), 'the tile fell on the first frame after the pause');
+  out = stepHazards(level, on, createMotion(), 0.05, 10550);
+  assert.ok(has(out.events, 'fell'), 'it should still fall once the warning is over');
 });
