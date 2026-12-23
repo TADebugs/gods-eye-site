@@ -14,7 +14,7 @@ const MAX_PER_WINDOW = 40;
 // Lucifer's lines between looks, one per game event. Every key is optional:
 // a plan without them still works (the game falls back to its own pool).
 const QUIP_KEYS = ['took_road', 'burned', 'fell', 'cut', 'spiked', 'frozen', 'hesitating', 'ambushed', 'wrong_wall'] as const;
-const quip = z.string().max(100).optional().describe('LUCIFER: one question, at most 14 words.');
+const quip = z.string().optional().describe('LUCIFER: one question, at most 14 words.');
 const luciferQuips = z
   .object(Object.fromEntries(QUIP_KEYS.map((k) => [k, quip])) as Record<(typeof QUIP_KEYS)[number], typeof quip>)
   .optional()

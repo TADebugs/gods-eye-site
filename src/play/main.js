@@ -144,6 +144,7 @@ function startLevel(number) {
   forceFork = false;
   forkCells = null;
   shownWayUp = null;
+  quipper.load(null); // the old level's plan lines don't carry over
   run.level = createLevel(number);
   run.level.hazards = [];
   run.level.hazardMem = undefined;
@@ -473,7 +474,8 @@ function settleFork(res, by) {
     forkId: fork.id, layout: fork.layout, chosen: chosen.id, chosen_exit: chosen.exitId, by,
     hidden_found: hiddenFound, way_up_route: fork.wayUpRoute ?? null, level: run.number, side,
   });
-  if (by === 'god') logEvent({ type: 'sealed_by_god', fork: fork.id, kept: chosen.id }, 'hesitating');
+  // No quip here: the 12 s `hesitated` event already asked about the wait.
+  if (by === 'god') logEvent({ type: 'sealed_by_god', fork: fork.id, kept: chosen.id }, null);
   else if (fork.layout !== 'forced') logEvent({ type: 'took_road', fork: fork.id, road: chosen.id, side, layout: fork.layout });
   if (res.wayUpMoved) toast('THE WAY UP WAS DOWN THE OTHER ROAD', true, 2400);
   syncWayUp();
