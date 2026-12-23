@@ -21,6 +21,7 @@
   <div class="fx-claws" id="fx-claws" aria-hidden="true"></div>
   <div class="fx fx-freeze" id="fx-freeze" aria-hidden="true"><span>YOU MET ITS EYES</span></div>
   <div class="fx fx-look" id="fx-look" aria-hidden="true"></div>
+  <button class="resume" id="resume" type="button" hidden>CLICK TO RESUME</button>
 
   <header>
     <a href="/" class="brand">✺ <span>GOD'S EYE</span></a>
@@ -57,12 +58,7 @@
   <div class="crosshair" aria-hidden="true">+</div>
 
   <div class="touch" aria-label="Touch controls">
-    <div class="pad">
-      <button data-move="forward" aria-label="Move forward">↑</button>
-      <button data-move="left" aria-label="Move left">←</button>
-      <button data-move="backward" aria-label="Move back">↓</button>
-      <button data-move="right" aria-label="Move right">→</button>
-    </div>
+    <div class="stick" id="stick" role="application" aria-label="Move: hold and slide your thumb"><div class="stick-base"><i class="stick-knob"></i></div></div>
     <div class="actions">
       <button class="jump-btn" id="jump-btn" type="button">JUMP</button>
       <button class="strike-btn" id="strike-btn" type="button">STRIKE</button>
@@ -79,11 +75,18 @@
       <li><b>THE COVENANT</b> keeps GOD fair: destroy enough of his angels (the count is at the top) and he must open the way up.</li>
       <li>Climb as high as you can. Die, and a new dungeon is built from nothing.</li>
     </ul>
-    <div class="controls">
+    <div class="controls desk">
+      <span><b>CLICK</b> to look</span>
       <span><b>W A S D</b> move</span>
-      <span><b>DRAG</b> look</span>
-      <span><b>SPACE</b> jump · <b>ENTER / CLICK</b> strike</span>
+      <span><b>SPACE</b> jump</span>
+      <span><b>ENTER / CLICK</b> strike</span>
+      <span><b>ESC</b> release</span>
       <span><b>M</b> bigger map</span>
+    </div>
+    <div class="controls tap">
+      <span><b>DRAG</b> look</span>
+      <span><b>STICK</b> move</span>
+      <span><b>JUMP</b> · <b>STRIKE</b> buttons</span>
     </div>
     <div class="threats">
       <span><i class="dot white"></i>White angel · 2 HP a hit</span>

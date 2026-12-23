@@ -376,6 +376,10 @@ export function createEnemies(scene, hooks) {
   let freezeUntil = 0;
   let freezeCooldownUntil = 0;
   let lastGaze = 0;
+  // A forced reveal's hold on the player, kept apart from freezeUntil so that
+  // removing the angel mid-reveal (a sealed road, a new level) lets go of it.
+  let hold = null; // { enemy, until }
+  const isFrozen = (now) => now < freezeUntil || (hold !== null && now < hold.until);
 
   function count(type) { return list.filter((e) => e.type === type).length; }
 
@@ -407,6 +411,7 @@ export function createEnemies(scene, hooks) {
 
   function remove(enemy) {
     enemy.alive = false;
+    if (hold?.enemy === enemy) hold = null;
     scene.remove(enemy.mesh);
     const anim = enemy.mesh.userData.anim;
     if (anim) { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(anim.mixer.getRoot()); }
@@ -486,7 +491,7 @@ export function createEnemies(scene, hooks) {
   }
 
   function update(dt, now, level, player, camera, reduced) {
-    const frozen = now < freezeUntil;
+    const frozen = isFrozen(now);
 
     // Red angel gaze: meeting its eyes freezes you, not it (once revealed).
     if (!frozen && now >= freezeCooldownUntil && now - lastGaze > 100) {
@@ -537,8 +542,15 @@ export function createEnemies(scene, hooks) {
         enemy.reveal = rv.state;
         // A forced reveal holds the player silently from its first frame
         // (onFreeze waits for the hands to come down); lookLock() turns their camera.
-        if (rv.holdUntil) freezeUntil = Math.max(freezeUntil, rv.holdUntil);
+        if (rv.holdUntil) hold = { enemy, until: rv.holdUntil };
         if (rv.start) hooks.onReveal?.(enemy, { forced: rv.state.forced });
+        // Hands down: the hold becomes a real freeze (below). The run's
+        // first-reveal flag is set from here, so a reveal cut short by the
+        // angel's removal leaves the next red angel's reveal forced.
+        if (rv.state.phase === 'revealed') {
+          if (hold?.enemy === enemy) hold = null;
+          hooks.onRevealed?.(enemy, { forced: rv.state.forced });
+        }
       }
 
       if (rv && rv.state.phase !== 'hidden') {
@@ -631,10 +643,30 @@ export function createEnemies(scene, hooks) {
     pickups.length = 0;
     freezeUntil = 0;
     freezeCooldownUntil = 0;
+    hold = null;
+  }
+
+  // The game was paused for ms: every clock here moves on by as much, so a
+  // freeze, a reveal (its hold, the eased look and the hands) and the fox's
+  // minute resume where they stopped instead of running out during the pause.
+  function shift(ms) {
+    if (!(ms > 0)) return;
+    const later = (t) => (t > 0 ? t + ms : t);
+    freezeUntil = later(freezeUntil);
+    freezeCooldownUntil = later(freezeCooldownUntil);
+    lastGaze = later(lastGaze);
+    if (hold) hold.until += ms;
+    for (const e of list) {
+      e.born += ms;
+      e.lastHit = later(e.lastHit);
+      if (e.wokeAt !== null) e.wokeAt += ms;
+      e.shudderUntil = later(e.shudderUntil);
+      if (e.reveal && e.reveal.phase !== 'hidden') e.reveal = { ...e.reveal, at: e.reveal.at + ms };
+    }
   }
 
   return {
-    spawn, update, strike, clear, removeInBlocks,
+    spawn, update, strike, clear, removeInBlocks, shift,
     setModels(m) { models = m || {}; },
     get list() { return list; },
     // During the run's first (forced) reveal the player's camera is held on its face.
@@ -643,7 +675,7 @@ export function createEnemies(scene, hooks) {
       return e ? { x: e.x, y: 1.95, z: e.z, at: e.reveal.at } : null;
     },
     counts: () => ({ white: count('white'), red: count('red'), fox: count('fox') }),
-    frozen: (now) => now < freezeUntil,
+    frozen: isFrozen,
   };
 }
 

@@ -282,10 +282,22 @@ export function canStand(level, fromX, fromZ, x, z, r = 0.35) {
   const centre = toCell(x, z);
   if (!level.cells.has(key(centre[0], centre[1]))) return false;
   if ((centre[0] !== home[0] || centre[1] !== home[1]) && !isOpen(level, home, centre)) return false;
-  for (const [ox, oz] of [[r, 0], [-r, 0], [0, r], [0, -r]]) {
+  // Four cardinal probes, then four diagonal ones at r·√½: a diagonal probe in
+  // the cell across a corner needs every edge round that corner open, so the
+  // body can't cut the end of a wall (a door jamb).
+  const d = r * Math.SQRT1_2;
+  for (const [ox, oz] of [[r, 0], [-r, 0], [0, r], [0, -r], [d, d], [d, -d], [-d, d], [-d, -d]]) {
     const c = toCell(x + ox, z + oz);
     if (c[0] === centre[0] && c[1] === centre[1]) continue;
-    if (!level.cells.has(key(c[0], c[1])) || !isOpen(level, centre, c)) return false;
+    if (!level.cells.has(key(c[0], c[1]))) return false;
+    if (c[0] === centre[0] || c[1] === centre[1]) {
+      if (!isOpen(level, centre, c)) return false;
+      continue;
+    }
+    const a = [c[0], centre[1]];
+    const b = [centre[0], c[1]];
+    if (!level.cells.has(key(a[0], a[1])) || !level.cells.has(key(b[0], b[1]))) return false;
+    if (!isOpen(level, centre, a) || !isOpen(level, a, c) || !isOpen(level, centre, b) || !isOpen(level, b, c)) return false;
   }
   return true;
 }

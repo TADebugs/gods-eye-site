@@ -16,10 +16,12 @@ import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, pl
 import { createBoobyArt } from './booby-art.js';
 import { readQuality, stepQuality } from './quality.js';
 import { createClaws } from './claws.js';
+import { clampLook, joystickVector, keyFromCode, slideOutOfCircle, smoothVel } from './input.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const PLAYER_SPEED = 4.4;
+const TURN_RATE = 1.8; // rad/s for Q/E
 const STRIKE_COOLDOWN = 500;
 const HESITATION_MS = 25000; // an open fork God seals himself if the player won't choose
 const UNVEIL_M = 2; // a hidden door shows itself within this distance
@@ -39,8 +41,13 @@ const { camera } = gfx;
 
 const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100, sparedThisLevel: false };
 const run = { boobySeen: new Set(), level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], redRevealed: false, best: Number(localStorage.getItem('godseye-best') || 0) };
-const keys = new Set();
+const keys = new Set(); // held moves: 'f' 'b' 'l' 'r' 'tl' 'tr' (input.js keyFromCode)
+const stick = { x: 0, y: 0 }; // the touch joystick, length 0..1 (x right, y down)
+const vel = { f: 0, s: 0, turn: 0 }; // eased forward/strafe speed (m/s) and turn rate (rad/s)
 let playing = false;
+// performance.now() when the game was paused (How to Play, Esc, a hidden tab);
+// null while it runs. Resuming moves the game's clocks on by the pause.
+let pausedAt = null;
 let looking = false;
 let nextLookAt = 0;
 let lastLookAt = 0;
@@ -129,11 +136,13 @@ const enemies = createEnemies(gfx.scene, {
   },
   // A disguised red angel saw the player and lowers its hands. Only the run's
   // first reveal is forced (player held, camera on its face); run state, not storage.
+  // The flag is set when the hands are down (onRevealed), so a forced reveal cut
+  // short (its angel sealed away mid-reveal) leaves the next one forced.
   isFirstReveal: () => !run.redRevealed,
   onReveal(enemy, { forced }) {
-    run.redRevealed = true;
     logEvent({ type: 'red_revealed', room: blockAt(run.level, ...toCell(enemy.x, enemy.z)), forced });
   },
+  onRevealed() { run.redRevealed = true; },
   onSummon(fox) {
     toast('THE FOX ESCAPED. IT CALLED AN ANGEL.', true, 2000);
     enemies.spawn('white', toCell(fox.x, fox.z), performance.now());
@@ -182,6 +191,8 @@ function startLevel(number) {
   $('fx-look').classList.remove('on');
   enemies.clear();
   claws.clear();
+  stopMoving();
+  lockFrom = null;
   pending = [];
   hazardDebt = 0;
   player.sparedThisLevel = false; // the Covenant spares you once per level
@@ -237,7 +248,9 @@ function startRun() {
 function die() {
   playing = false;
   claws.clear();
-  keys.clear();
+  clearInput();
+  stopMoving();
+  if (document.pointerLockElement) document.exitPointerLock(); // the recap needs the cursor
   run.best = Math.max(run.best, run.highest);
   localStorage.setItem('godseye-best', String(run.best));
   later(showRecap, 900);
@@ -252,7 +265,9 @@ function ascend() {
     startLevel(run.number + 1);
     $('fx-look').classList.remove('on');
     setText('lucifer', 'Do you think GOD will build the same way twice?', 7000);
-    playing = true;
+    // How to Play opened during the climb: the new level waits behind it.
+    if (menuOpen()) pausedAt = performance.now();
+    else playing = true;
   }, 1100);
 }
 
@@ -334,8 +349,9 @@ async function look(now, reason) {
     run.liveLooks++;
     console.info('GOD look tokens', plan.usage ?? plan.tokens ?? null);
   }
-  // A plan made for another level (the player climbed while GOD thought) is dropped.
-  if (!playing || epoch !== levelEpoch.value) { looking = false; return; }
+  // A plan made for another level (the player climbed while GOD thought, or
+  // died) is dropped; one that lands during a pause is built as usual.
+  if ((!playing && pausedAt === null) || epoch !== levelEpoch.value) { looking = false; return; }
   quipper.load(plan.lucifer_quips); // this moment's lines; missing keys fall back to the pool
 
   const applied = executePlan(plan, now);
@@ -722,6 +738,39 @@ function clearOfProps(level, x0, z0, x, z, r = 0.35) {
 }
 const canWalk = (level, x0, z0, x, z) => canStand(level, x0, z0, x, z) && clearOfProps(level, x0, z0, x, z);
 
+// Walking: the frame's move in slices of at most WALK_SLICE, each axis tried on
+// its own, so the player stops within 5 cm of a wall at any frame rate and
+// slides along it at a shallow angle. A step into a prop is put back on the
+// prop's rim (slideOutOfCircle), so the player glides round barrels and statues.
+const WALK_SLICE = 0.05;
+function walk(level, dx, dz) {
+  const len = Math.hypot(dx, dz);
+  if (!(len > 0)) return;
+  const n = Math.ceil(len / WALK_SLICE);
+  for (let k = 0; k < n; k++) {
+    stepTo(level, player.x + dx / n, player.z);
+    stepTo(level, player.x, player.z + dz / n);
+  }
+}
+function stepTo(level, x, z, r = 0.35) {
+  const id = blockAt(level, ...toCell(x, z));
+  const block = id && level.blocks.find((b) => b.id === id);
+  if (block?.kind === 'room') {
+    for (const c of propBlockers(level, block)) {
+      // Already inside (never expected): no push-out jump; clearOfProps lets it walk out.
+      if (Math.hypot(player.x - c.x, player.z - c.z) < c.r + r) continue;
+      // A hair past the rim, so rounding can't leave it "deeper" for clearOfProps.
+      ({ x, z } = slideOutOfCircle(x, z, c.x, c.z, c.r + r + 1e-4));
+    }
+  }
+  if (!canWalk(level, player.x, player.z, x, z)) return false;
+  player.x = x;
+  player.z = z;
+  return true;
+}
+function stopMoving() { vel.f = 0; vel.s = 0; vel.turn = 0; }
+const settle = (v, target) => (target === 0 && Math.abs(v) < 1e-3 ? 0 : v);
+
 const LOCK_EASE_MS = 300;
 let lockFrom = null; // { at, yaw, pitch } where the view was when a forced reveal took it
 function updatePlayer(dt, now) {
@@ -729,18 +778,22 @@ function updatePlayer(dt, now) {
   const frozen = enemies.frozen(now);
   const prevX = player.x;
   const prevZ = player.z;
-  if (!frozen) {
-    if (keys.has('turn-left')) player.yaw += 1.8 * dt;
-    if (keys.has('turn-right')) player.yaw -= 1.8 * dt;
-    let f = Number(keys.has('forward')) - Number(keys.has('backward'));
-    let s = Number(keys.has('right')) - Number(keys.has('left'));
-    const len = Math.hypot(f, s) || 1;
-    f /= len;
-    s /= len;
-    const nx = player.x + (-Math.sin(player.yaw) * f + Math.cos(player.yaw) * s) * PLAYER_SPEED * dt;
-    const nz = player.z + (-Math.cos(player.yaw) * f - Math.sin(player.yaw) * s) * PLAYER_SPEED * dt;
-    if (canWalk(run.level, player.x, player.z, nx, player.z)) player.x = nx;
-    if (canWalk(run.level, player.x, player.z, player.x, nz)) player.z = nz;
+  if (frozen) stopMoving(); // a freeze is a hard stop
+  else {
+    // Eased speeds (input.js smoothVel: ~60 ms to speed up, ~80 ms to stop).
+    const turnTo = (Number(keys.has('tl')) - Number(keys.has('tr'))) * TURN_RATE;
+    vel.turn = settle(smoothVel(vel.turn, turnTo, dt), turnTo);
+    player.yaw += vel.turn * dt;
+    // Keys and the joystick add up; diagonals are no faster.
+    let f = Number(keys.has('f')) - Number(keys.has('b')) - stick.y;
+    let s = Number(keys.has('r')) - Number(keys.has('l')) + stick.x;
+    const len = Math.hypot(f, s);
+    if (len > 1) { f /= len; s /= len; }
+    vel.f = settle(smoothVel(vel.f, f * PLAYER_SPEED, dt), f);
+    vel.s = settle(smoothVel(vel.s, s * PLAYER_SPEED, dt), s);
+    const sin = Math.sin(player.yaw);
+    const cos = Math.cos(player.yaw);
+    walk(run.level, (-sin * vel.f + cos * vel.s) * dt, (-cos * vel.f - sin * vel.s) * dt);
   }
   if (fling) tickFling(dt);
   const { landed, jumped } = stepMotion(motion, dt, now, { frozen });
@@ -831,6 +884,7 @@ function tickHazards(dt, now) {
     player.x = i * CELL;
     player.z = j * CELL;
     Object.assign(motion, createMotion());
+    stopMoving();
     level.hazardMem = undefined;
     level.boobyMem = undefined;
     hazardDebt = 0;
@@ -950,7 +1004,8 @@ function taunt(e) {
 // wake on the door cell. Reduced motion: you simply wake there.
 function startFall(cell, now, spared) {
   const level = run.level;
-  keys.clear();
+  clearInput();
+  stopMoving();
   fling = null;
   const b = level.boobies.find((x) => x.type === 'trapdoor' && x.state.firedAt === now);
   const hx = b ? b.cell[0] * CELL : player.x;
@@ -1180,36 +1235,234 @@ function showRecap() {
 }
 
 // ---------- input ----------
-const keyMap = { w: 'forward', arrowup: 'forward', s: 'backward', arrowdown: 'backward', a: 'left', arrowleft: 'left', d: 'right', arrowright: 'right', q: 'turn-left', e: 'turn-right' };
-addEventListener('keydown', (e) => {
-  const k = e.key.toLowerCase();
-  if (k === ' ' && playing) { e.preventDefault(); if (!e.repeat) queueJump(motion, performance.now()); return; }
-  if ((k === 'enter' || k === 'f') && playing) { e.preventDefault(); if (!e.repeat) strike(); return; }
-  if (k === 'm') { document.querySelector('.minimap').classList.toggle('big'); return; }
-  const move = keyMap[k];
-  if (move && playing) { e.preventDefault(); keys.add(move); }
-});
-addEventListener('keyup', (e) => { const move = keyMap[e.key.toLowerCase()]; if (move) keys.delete(move); });
-addEventListener('blur', () => keys.clear());
-
+// Desktop looks through pointer lock: click the view to capture the mouse, Esc
+// releases it and pauses behind "click to resume". A page that can't lock (an
+// iframe without allow-pointer-lock, an old browser) falls back to drag-look.
+// Touch drags to look (one finger, tracked by id) and moves with a joystick.
+const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
 const view = $('view');
-let dragging = false, moved = 0, lastX = 0, lastY = 0;
-view.addEventListener('pointerdown', (e) => { if (!playing) return; dragging = true; moved = 0; lastX = e.clientX; lastY = e.clientY; view.setPointerCapture(e.pointerId); });
-view.addEventListener('pointermove', (e) => {
-  if (!dragging || enemies.frozen(performance.now())) return;
-  const dx = e.clientX - lastX, dy = e.clientY - lastY;
-  moved += Math.abs(dx) + Math.abs(dy);
-  player.yaw -= dx * 0.004;
-  player.pitch = THREE.MathUtils.clamp(player.pitch - dy * 0.003, -0.8, 0.8);
+const LOOK_YAW = 0.004; // rad per px
+const LOOK_PITCH = 0.003;
+const menuOpen = () => !$('intro').classList.contains('gone');
+
+// Mouse or finger motion turns the view, unless the player is frozen or the
+// forced reveal holds the camera. Motion while held is dropped, never saved
+// up, so the view carries on from where it is when the hold ends (no snap).
+function applyLook(dx, dy) {
+  if (!playing) return;
+  const now = performance.now();
+  if (enemies.frozen(now) || enemies.lookLock()) return;
+  player.yaw -= dx * LOOK_YAW;
+  player.pitch = THREE.MathUtils.clamp(player.pitch - dy * LOOK_PITCH, -0.8, 0.8);
+}
+
+// Anything that can swallow a keyup (a context menu, Cmd held on macOS, a
+// hidden tab, losing the lock) lets go of every held key and the joystick.
+function clearInput() {
+  keys.clear();
+  endStick();
+  lookId = null;
+}
+
+// ---- pause ----
+// Every game clock that counts toward something moves on by the pause, so a
+// pause never spends a freeze, a reveal, GOD's countdown or a pending spawn.
+function shiftClocks(ms) {
+  if (!(ms > 0)) return;
+  enemies.shift(ms);
+  if (lockFrom) lockFrom.at += ms; // the reveal's camera ease is keyed and timed by its start
+  nextLookAt += ms;
+  lastLookAt += ms;
+  nearExitSince += ms;
+  run.levelStartedAt += ms;
+  quietUntil += ms;
+  tauntUntil += ms;
+  dipStartedAt += ms;
+  shakeUntil += ms;
+  for (const p of pending) p.at += ms;
+  if (run.level?.openFork) run.level.openFork.openedAt += ms;
+  if (falling) falling.at += ms;
+  for (const t of uiTimers.values()) t.at += ms;
+}
+function pauseGame(now, overlay) {
+  if (!playing) return;
+  playing = false;
+  pausedAt = now;
+  clearInput();
+  stopMoving();
+  if (overlay) $('resume').hidden = false;
+}
+function resumeGame(now) {
+  $('resume').hidden = true;
+  if (pausedAt === null) return;
+  shiftClocks(now - pausedAt);
+  pausedAt = null;
+  lastFrame = now; // no catch-up step for the paused time
+  playing = true;
+}
+
+// ---- pointer lock ----
+let locked = false;
+let lockWorks = null; // null: not tried; true: a lock was granted once; false: refused before ever working (drag-look)
+let lockPending = false;
+let lockByPromise = false; // this browser answers requestPointerLock with a promise
+let skipLockMoves = 0; // the first move after locking can carry a huge jump
+const canLock = () => !touchOnly && typeof view.requestPointerLock === 'function' && lockWorks !== false;
+function requestLock() {
+  if (!canLock() || locked || lockPending) return;
+  lockPending = true;
+  const ask = (opts) => { try { return view.requestPointerLock(opts); } catch (err) { return Promise.reject(err); } };
+  const p = ask({ unadjustedMovement: true }); // raw mouse input where the platform has it
+  lockByPromise = Boolean(p && typeof p.then === 'function');
+  if (!lockByPromise) return; // older browsers answer with pointerlockchange / pointerlockerror
+  p.catch((err) => (err?.name === 'NotSupportedError' ? ask() : Promise.reject(err)))
+    .catch(lockRefused);
+}
+function lockRefused() {
+  lockPending = false;
+  if (lockWorks !== true) {
+    lockWorks = false;
+    document.body.classList.add('drag-look');
+  }
+  // A refusal right after Esc (Chrome waits about a second) keeps the overlay
+  // up for another click; a page that can't lock at all just resumes.
+  if (!$('resume').hidden && lockWorks === false) resumeGame(performance.now());
+}
+document.addEventListener('pointerlockerror', () => { if (lockPending && !lockByPromise) lockRefused(); });
+document.addEventListener('pointerlockchange', () => {
+  lockPending = false;
+  clearInput();
+  if (document.pointerLockElement === view) {
+    locked = true;
+    lockWorks = true;
+    skipLockMoves = 1;
+    document.body.classList.remove('drag-look');
+    if (pausedAt !== null && !menuOpen()) resumeGame(performance.now()); // the resume overlay's click
+    return;
+  }
+  locked = false;
+  if (playing) pauseGame(performance.now(), true); // Esc, alt-tab, or the browser took it back
+});
+$('resume').textContent = touchOnly ? 'TAP TO RESUME' : 'CLICK TO RESUME';
+$('resume').addEventListener('click', (e) => {
+  if (pausedAt === null) { $('resume').hidden = true; return; }
+  // Resumes when the lock lands; still locked (a tab hidden and back) or no lock: at once.
+  if (canLock() && !locked && e.pointerType !== 'touch') requestLock();
+  else resumeGame(performance.now());
+});
+
+// ---- keys ----
+// Bound on e.code (input.js), so WASD is where it should be on any layout.
+addEventListener('keydown', (e) => {
+  if (e.key === 'Meta') { keys.clear(); return; }
+  const k = keyFromCode(e.code);
+  if (!k || e.metaKey || e.ctrlKey) return; // browser shortcuts; Cmd also swallows keyups
+  if (k === 'map') { document.querySelector('.minimap').classList.toggle('big'); return; }
+  if (!playing) return;
+  if (k === 'jump' || k === 'strike') {
+    // A focused button, link or field keeps Space and Enter for itself.
+    if (e.target instanceof Element && e.target.closest('button, a, input, select, textarea')) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (k === 'jump') queueJump(motion, performance.now());
+    else strike();
+    return;
+  }
+  e.preventDefault();
+  keys.add(k);
+});
+addEventListener('keyup', (e) => {
+  if (e.key === 'Meta') { keys.clear(); return; }
+  const k = keyFromCode(e.code);
+  if (k) keys.delete(k);
+});
+addEventListener('blur', clearInput);
+addEventListener('contextmenu', clearInput);
+view.addEventListener('contextmenu', (e) => e.preventDefault());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) return;
+  clearInput();
+  pauseGame(performance.now(), true);
+});
+
+// ---- look: pointer lock (mouse) or drag (touch, or a page that can't lock) ----
+let lookId = null; // the one pointer that drags the view
+let moved = 0, lastX = 0, lastY = 0;
+view.addEventListener('pointerdown', (e) => {
+  if (!playing) return;
+  if (e.pointerType === 'mouse' && canLock()) {
+    if (locked) { if (e.button === 0) strike(); } // locked: a click is a strike
+    else requestLock(); // the click that captures the mouse never strikes
+    return;
+  }
+  if (lookId !== null) return; // another finger already looks
+  lookId = e.pointerId;
+  moved = 0;
   lastX = e.clientX;
   lastY = e.clientY;
+  view.setPointerCapture(e.pointerId);
 });
-view.addEventListener('pointerup', (e) => { if (dragging && moved < 6 && e.pointerType === 'mouse') strike(); dragging = false; });
-view.addEventListener('pointercancel', () => (dragging = false));
-document.querySelectorAll('[data-move]').forEach((btn) => {
-  btn.addEventListener('pointerdown', (e) => { e.preventDefault(); if (playing) keys.add(btn.dataset.move); });
-  for (const t of ['pointerup', 'pointerleave', 'pointercancel']) btn.addEventListener(t, () => keys.delete(btn.dataset.move));
+view.addEventListener('pointermove', (e) => {
+  if (locked) {
+    if (skipLockMoves > 0) { skipLockMoves--; return; }
+    const [dx, dy] = clampLook(e.movementX, e.movementY);
+    applyLook(dx, dy);
+    return;
+  }
+  if (e.pointerId !== lookId) return;
+  // The last position is kept even while the look is held, so the first
+  // move after a freeze is one event's worth, not everything since (C1).
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  moved += Math.abs(dx) + Math.abs(dy);
+  applyLook(dx, dy);
 });
+view.addEventListener('pointerup', (e) => {
+  if (e.pointerId !== lookId) return;
+  lookId = null;
+  if (moved < 6 && e.pointerType === 'mouse') strike(); // drag-look fallback: a still click strikes
+});
+for (const t of ['pointercancel', 'lostpointercapture']) view.addEventListener(t, (e) => { if (e.pointerId === lookId) lookId = null; });
+
+// ---- touch: joystick, jump, strike ----
+// The joystick's centre is where the thumb lands; the thumb's offset (dead
+// zone 15%, full speed at STICK_R) is analog forward/strafe for updatePlayer.
+const STICK_R = 48; // px
+const stickEl = $('stick');
+const stickBase = stickEl.querySelector('.stick-base');
+const stickKnob = stickEl.querySelector('.stick-knob');
+let stickId = null, stickX0 = 0, stickY0 = 0;
+function endStick() {
+  stickId = null;
+  stick.x = 0;
+  stick.y = 0;
+  stickEl.classList.remove('on');
+  stickBase.style.transform = '';
+  stickKnob.style.transform = '';
+}
+stickEl.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  if (stickId !== null || !playing) return;
+  stickId = e.pointerId;
+  stickX0 = e.clientX;
+  stickY0 = e.clientY;
+  const box = stickEl.getBoundingClientRect();
+  stickBase.style.transform = `translate(${e.clientX - box.left - box.width / 2}px, ${e.clientY - box.top - box.height / 2}px)`;
+  stickEl.classList.add('on');
+  stickEl.setPointerCapture(e.pointerId); // the thumb may slide off the pad and keep steering
+});
+stickEl.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== stickId) return;
+  const dx = e.clientX - stickX0;
+  const dy = e.clientY - stickY0;
+  ({ x: stick.x, y: stick.y } = joystickVector(dx, dy, STICK_R));
+  const d = Math.hypot(dx, dy);
+  const k = d > STICK_R ? STICK_R / d : 1;
+  stickKnob.style.transform = `translate(${dx * k}px, ${dy * k}px)`;
+});
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) stickEl.addEventListener(t, (e) => { if (e.pointerId === stickId) endStick(); });
 $('strike-btn').addEventListener('pointerdown', (e) => { e.preventDefault(); strike(); });
 $('jump-btn').addEventListener('pointerdown', (e) => { e.preventDefault(); if (playing) queueJump(motion, performance.now()); });
 
@@ -1217,12 +1470,16 @@ $('begin').addEventListener('click', () => {
   $('intro').classList.add('gone');
   $('intro').inert = true;
   if (!run.startedAt) startRun();
+  else if (pausedAt !== null) resumeGame(performance.now());
   else playing = true;
   view.focus();
+  requestLock();
 });
 $('help').addEventListener('click', () => {
-  playing = false;
-  keys.clear();
+  pauseGame(performance.now(), false);
+  clearInput();
+  $('resume').hidden = true;
+  if (document.pointerLockElement) document.exitPointerLock();
   $('intro').inert = false;
   $('intro').classList.remove('gone');
   $('begin').firstChild.textContent = 'BACK TO THE DUNGEON ';
@@ -1231,6 +1488,7 @@ $('again').addEventListener('click', () => {
   $('recap').hidden = true;
   startRun();
   view.focus();
+  requestLock();
 });
 addEventListener('resize', () => gfx.resize());
 
@@ -1242,7 +1500,6 @@ addEventListener('resize', () => gfx.resize());
 const QUALITY_KEY = 'godseye-quality';
 const QUALITY_SAMPLE_MS = 2000;
 const QUALITY_SETTLE_MS = 400; // skip shader compiles after a switch
-const touchOnly = matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
 const startQuality = touchOnly ? 'low' : 'high';
 const quality = { chosen: readQuality(localStorage.getItem(QUALITY_KEY)), samples: [], sampleFrom: null, settled: false };
 function applyQuality(q) {
@@ -1287,13 +1544,13 @@ function frame(now) {
   const dt = Math.min(dtMs / 1000, 0.05);
   lastFrame = now;
   if (document.hidden) return;
-  tickUi(now);
+  if (pausedAt === null) tickUi(now); // HUD timers wait out a pause (shiftClocks moves them on)
   const reduced = reducedQuery.matches;
   if (playing) {
     updatePlayer(dt, now);
     enemies.update(dt, now, run.level, player, camera, reduced);
     tickGod(now);
-  } else {
+  } else if (pausedAt === null) { // paused: the view stays exactly where it was
     camera.position.set(player.x, 1.7, player.z);
     camera.rotation.set(player.pitch, player.yaw + (reduced || run.startedAt ? 0 : now * 0.00005), 0);
   }
@@ -1337,6 +1594,9 @@ window.__godseye = {
   // Debug: an angel two cells east of the player (red if `red`, disguised unless `revealed`); `waitIn` a block id makes it a waiting statue.
   spawnAngel(red = false, { waitIn = null, revealed = false, cell = null } = {}) { const c = toCell(player.x, player.z); return enemies.spawn(red ? 'red' : 'white', cell ?? [c[0] + 2, c[1]], performance.now(), { waitIn, revealed }); },
   claws, // claws.hit('white' | 'red', performance.now())
+  // A hidden tab pauses the game behind "click to resume" (the preview pane hides between checks).
+  get paused() { return pausedAt !== null; },
+  resume: () => resumeGame(performance.now()),
   // Meet the kill quota with no enemies left, so the next look must place the way up.
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
@@ -1349,7 +1609,7 @@ window.__godseye = {
   godState: () => godState(performance.now()),
   event: (e) => logEvent(e),
   // Jump straight to level n (e.g. 4 to see the crack line on its first look).
-  gotoLevel(n) { startLevel(n); playing = true; },
+  gotoLevel(n) { startLevel(n); pausedAt = null; $('resume').hidden = true; playing = true; },
   // Climb to the next level now, as if the player stood on the way up (themes cycle per level).
   ascend: () => ascend(),
   get theme() { return theme; },

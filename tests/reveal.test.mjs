@@ -59,17 +59,19 @@ test('stepReveal: never reveals twice', () => {
 
 // B1 room at the origin, B2 corridor east (4), B3 corridor north (3). The run's "first reveal" flag
 // lives with the caller (main.js run state), as here.
-function rig({ firstDone = false } = {}) {
+function rig({ firstDone = false, byEnd = false } = {}) {
   const level = createLevel(1);
   applyBuild(level, { op: 'corridor', exit: 'B1.E', length: 4 }, null);
   applyBuild(level, { op: 'corridor', exit: 'B1.N', length: 3 }, null);
-  const stats = { damage: 0, froze: [], reveals: [], revealed: firstDone };
+  const stats = { damage: 0, froze: [], reveals: [], done: [], revealed: firstDone };
   let now = 0;
   const en = createEnemies(new THREE.Scene(), {
     onDamage: (d) => (stats.damage += d), onKill() {}, onSummon() {}, onHeal() {},
     onFreeze: (seconds) => stats.froze.push({ at: now, seconds }),
     isFirstReveal: () => !stats.revealed,
-    onReveal: (e, { forced }) => { stats.revealed = true; stats.reveals.push(forced); },
+    onReveal: (e, { forced }) => { stats.reveals.push(forced); if (!byEnd) stats.revealed = true; },
+    // main.js sets the run's flag when the hands are down (byEnd), so a reveal cut short doesn't use it up.
+    onRevealed: (e, { forced }) => { stats.done.push(forced); if (byEnd) stats.revealed = true; },
   });
   const camera = new THREE.PerspectiveCamera();
   const player = { x: 0, z: 0, hp: 100 };
@@ -83,7 +85,9 @@ function rig({ firstDone = false } = {}) {
       each?.(now);
     }
   };
-  return { en, stats, run, player, level, now: () => now };
+  // A pause: time passes with no frames (the caller shifts the clocks, as main.js does on resume).
+  const skip = (ms) => { now += ms; };
+  return { en, stats, run, skip, player, level, now: () => now };
 }
 
 test('the reveal starts when the angel sees the player, wherever the player is looking', () => {
@@ -170,4 +174,59 @@ test('the procedural fallback reveals too: it turns red', () => {
   run(REVEAL_MS / 1000 + 0.05);
   assert.equal(red.reveal.phase, 'revealed');
   assert.ok(robe.color.r > robe.color.g * 4 && !robe.color.equals(before), 'robe did not turn red');
+});
+
+test('a pause mid-reveal is not lost: shifted clocks resume the hands, the hold and the rest of the freeze', () => {
+  const { en, stats, run, skip, now } = rig();
+  const red = en.spawn('red', [0, -2], 0);
+  run(0.05);
+  const startedAt = red.reveal.at;
+  run(0.3);
+  const doneBefore = now() - startedAt; // ms of the reveal seen before the pause
+  const pausedAt = now();
+  skip(10000); // How to Play, a hidden tab or Esc
+  en.shift(now() - pausedAt);
+  assert.equal(red.reveal.phase, 'revealing');
+  assert.equal(red.reveal.at, startedAt + 10000);
+  assert.ok(en.frozen(now()), 'the hold ran out during the pause');
+  assert.ok(en.lookLock(), 'the camera lock ran out during the pause');
+  run((REVEAL_MS - doneBefore) / 1000 - 0.05);
+  assert.equal(red.reveal.phase, 'revealing', 'the hands came down early');
+  assert.equal(stats.froze.length, 0);
+  run(0.1);
+  assert.equal(red.reveal.phase, 'revealed');
+  assert.equal(stats.froze.length, 1);
+  assert.ok(Math.abs(stats.froze[0].seconds * 1000 - (FREEZE - REVEAL_MS)) <= 100, 'the rest of the 3 s freeze');
+  assert.ok(en.frozen(startedAt + 10000 + FREEZE - 1));
+  assert.equal(en.frozen(startedAt + 10000 + FREEZE + 1), false);
+});
+
+test('a revealing angel removed by a seal lets go of the player and does not use up the forced reveal', () => {
+  const { en, stats, run, now, level } = rig({ byEnd: true });
+  const red = en.spawn('red', [0, -2], 0);
+  run(0.05);
+  assert.equal(red.reveal.phase, 'revealing');
+  assert.ok(en.frozen(now()));
+  const n = en.removeInBlocks(level, [level.cells.get('0,-2')]);
+  assert.equal(n, 1);
+  assert.equal(en.frozen(now()), false, 'still held by an angel that is gone');
+  assert.equal(en.lookLock(), null);
+  assert.deepEqual(stats.done, []);
+  assert.equal(stats.revealed, false, 'the run\'s first reveal was used up');
+  // The next red angel's reveal is still the forced one, and its end sets the flag.
+  const next = en.spawn('red', [0, -2], now());
+  run(0.05);
+  assert.equal(next.reveal.forced, true);
+  run(REVEAL_MS / 1000 + 0.05);
+  assert.deepEqual(stats.done, [true]);
+  assert.equal(stats.revealed, true);
+});
+
+test('clearing the level mid-reveal lets go of the player too', () => {
+  const { en, run, now } = rig();
+  en.spawn('red', [0, -2], 0);
+  run(0.05);
+  assert.ok(en.frozen(now()));
+  en.clear();
+  assert.equal(en.frozen(now()), false);
 });
