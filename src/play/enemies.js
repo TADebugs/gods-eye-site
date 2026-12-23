@@ -218,7 +218,7 @@ export function createEnemies(scene, hooks) {
   function update(dt, now, level, player, camera, reduced) {
     const frozen = now < freezeUntil;
 
-    // Red angel gaze: meeting its eyes freezes you both (RedAngelAI.cs).
+    // Red angel gaze: meeting its eyes freezes you, not it.
     if (!frozen && now >= freezeCooldownUntil && now - lastGaze > 100) {
       lastGaze = now;
       const red = list.find((e) => e.type === 'red');
@@ -260,7 +260,8 @@ export function createEnemies(scene, hooks) {
           }
           if (best) step(enemy, level, best.x, best.z, r.speed, dt);
         }
-      } else if (!(enemy.type === 'red' && frozen)) {
+      } else {
+        // The freeze holds only the player; the red angel walks in and strikes.
         // GOD's angels always know where you are: they hunt along the
         // corridors from anywhere in the dungeon, not only within sight.
         if (dist > 1.1) {

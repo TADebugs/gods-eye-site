@@ -76,3 +76,28 @@ test('the stand-in sends angels to the new room or the player, not a random old 
   assert.ok(plan.spawns.length > 0);
   for (const s of plan.spawns) assert.ok(s.block === 'new' || s.block === 'B1', `spawn in ${s.block}`);
 });
+
+test('meeting the red angel\'s eyes freezes the player, while the red angel keeps attacking', () => {
+  const level = sample();
+  const player = { x: 0, z: 0, hp: 100 };
+  const scene = new THREE.Scene();
+  let damage = 0;
+  let froze = 0;
+  const en = createEnemies(scene, { onDamage: (d) => (damage += d), onKill() {}, onSummon() {}, onHeal() {}, onFreeze: () => froze++ });
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 1.7, 0);
+  camera.lookAt(0, 1.95, -3); // looking straight at the angel's face
+  camera.updateMatrixWorld();
+  const red = en.spawn('red', [0, -1], 0); // 3 m north, in plain view
+  let now = 0;
+  let damageWhileFrozen = 0;
+  for (let f = 0; f < 60 * 3; f++) {
+    now += 1000 / 60;
+    const before = damage;
+    en.update(1 / 60, now, level, player, camera, true);
+    if (en.frozen(now)) damageWhileFrozen += damage - before;
+  }
+  assert.ok(froze >= 1, 'gaze never froze the player');
+  assert.ok(damageWhileFrozen >= 5, `red angel dealt ${damageWhileFrozen} damage during the freeze`);
+  assert.ok(Math.hypot(red.x, red.z) < 2, 'red angel did not close in during the freeze');
+});
