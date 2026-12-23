@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { CELL, DIRS } from './grid.js';
 import { fakeDoorSide, hazardSpan, hazardToWorld, sawBlades, sawTracks, spikePhase } from './hazards.js';
+import { emberGeometry, emberMaterial, lavaMaterial, lipGeometry, scorchTexture, tickLava } from './lava-art.js';
 
 const HALF = CELL / 2;
 const TILE_DEPTH = 1.5; // matches hazards.js: two tiles per cell
@@ -13,45 +14,64 @@ const FLOOR_SPEED = 2.5; // matches hazards.js: chevrons scroll as fast as the b
 const CHEVRON_M = 1.5; // metres of belt per chevron
 const SHAKE_MS = 400;
 const DROP_MS = 300;
+const COOL_MS = 1600; // cold lava, found out, cools to rock
+const FLARE_MS = 350; // the landing cell flares up to full heat
+const LAVA_LIGHT = { y: 0.9, color: 0xff5418, base: 9, flicker: 4.5 }; // low, red, guttering
+const torchKey = (h) => `hazard:${h.id}`;
 
 // Rotation about y that turns local -z (forward) to face a grid direction.
 const yawOf = (dir) => ({ N: 0, S: Math.PI, E: -Math.PI / 2, W: Math.PI / 2 })[dir];
 const flat = (geo) => geo.rotateX(-Math.PI / 2);
 
 // options: blockY(id) -> y offset of a block's meshes (they rise when built),
-// addTorch(key, x, z) / removeTorches(key) to share render's light pool,
-// reduced() -> prefers-reduced-motion.
-export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false } = {}) {
+// addTorch(key, x, z, opts) / removeTorches(key) to share render's light pool,
+// reduced() -> prefers-reduced-motion, envMap: a dim reflection for the metal traps.
+export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false, envMap = null } = {}) {
   const root = new THREE.Group();
   scene.add(root);
   const entries = new Map(); // hazard id -> { h, group, owned, tick, torch, removeAt }
 
   // ---- shared (never disposed: they live as long as the page) ----
   const mat = {
-    lavaCrust: new THREE.MeshStandardMaterial({ color: 0x2a0c04, emissive: 0x5a1404, emissiveIntensity: 0.8, roughness: 1 }),
-    plate: new THREE.MeshStandardMaterial({ color: 0x2b2a27, roughness: 0.8, metalness: 0.3 }),
+    lava: lavaMaterial(1), // live lava; the cold twist and the landing cell get their own heat
+    lip: new THREE.MeshStandardMaterial({ color: 0x241b15, roughness: 0.95 }),
+    scorch: new THREE.MeshBasicMaterial({ color: 0x080402, transparent: true, opacity: 0.9, depthWrite: false }),
+    embers: emberMaterial(),
+    // Rusted iron: a pitted plate and spikes, worn bright only at the tips.
+    plate: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.55, envMap, envMapIntensity: 0.05 }),
     hole: new THREE.MeshBasicMaterial({ color: 0x050505 }),
-    spike: new THREE.MeshStandardMaterial({ color: 0xc9ccd1, roughness: 0.35, metalness: 0.85 }),
+    holeRim: new THREE.MeshStandardMaterial({ color: 0x1a120d, roughness: 0.7, metalness: 0.6 }),
+    spike: new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0.75, envMap, envMapIntensity: 0.08 }),
     slot: new THREE.MeshBasicMaterial({ color: 0x030303 }),
-    blade: new THREE.MeshStandardMaterial({ color: 0xb9bec6, roughness: 0.3, metalness: 0.9, side: THREE.DoubleSide }),
-    bladeRim: new THREE.MeshStandardMaterial({ color: 0x7a1a10, emissive: 0x6a1206, emissiveIntensity: 0.9, roughness: 0.5 }),
+    // Polished steel, no glow: it shines only with what the torches and the reflection give it.
+    blade: new THREE.MeshStandardMaterial({ color: 0xc4c8cf, roughness: 0.26, metalness: 1, side: THREE.DoubleSide, envMap, envMapIntensity: 0.12 }),
+    bladeRim: new THREE.MeshStandardMaterial({ color: 0x3a3d42, roughness: 0.45, metalness: 1, envMap, envMapIntensity: 0.08 }),
+    // Spinning: a faint disc and a brighter band where the teeth smear.
+    blur: new THREE.MeshBasicMaterial({ color: 0xaab0b8, transparent: true, opacity: 0.045, depthWrite: false, side: THREE.DoubleSide }),
+    blurTeeth: new THREE.MeshBasicMaterial({ color: 0xc8ccd2, transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide }),
     pit: new THREE.MeshBasicMaterial({ color: 0x000000 }),
     tile: new THREE.MeshStandardMaterial({ color: 0x8a7f6c, roughness: 1, emissive: 0x000000 }),
     rail: new THREE.MeshStandardMaterial({ color: 0x45474a, roughness: 0.6, metalness: 0.6 }),
     recess: new THREE.MeshBasicMaterial({ color: 0x0e0805 }),
-    gold: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
-    flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
+    gold: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc36e).multiplyScalar(2) }), // brighter than white: it blooms
+    flame: new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffa04c).multiplyScalar(1.9) }),
     glow: new THREE.MeshBasicMaterial({ color: 0xff6a1a, transparent: true, opacity: 0.14, blending: THREE.AdditiveBlending, depthWrite: false }),
   };
   const geo = {
     lavaStrip: flat(new THREE.PlaneGeometry(CELL - 0.1, 2)),
     lavaCell: flat(new THREE.PlaneGeometry(CELL - 0.1, CELL - 0.05)),
-    crust: flat(new THREE.PlaneGeometry(CELL - 0.1, 0.2)),
-    hole: flat(new THREE.CircleGeometry(0.085, 8)),
-    spike: new THREE.ConeGeometry(0.07, 0.5, 6).translate(0, 0.25, 0),
+    lipEnd: lipGeometry(CELL - 0.1, 0.2, 0.085),
+    lipSide: lipGeometry(2.1, 0.14, 0.06),
+    scorch: flat(new THREE.PlaneGeometry(CELL - 0.1, 3.8)),
+    embers: emberGeometry(36, HALF - 0.3, 0.9),
+    hole: flat(new THREE.CircleGeometry(0.085, 10)),
+    holeRim: flat(new THREE.RingGeometry(0.085, 0.12, 12)),
+    spike: spikeGeometry(),
     slot: flat(new THREE.PlaneGeometry(CELL - 0.1, 0.2)),
     disc: sawGeometry(0.5, 18),
     rim: new THREE.TorusGeometry(0.36, 0.03, 6, 28),
+    blur: new THREE.CircleGeometry(0.5, 40),
+    blurTeeth: new THREE.RingGeometry(0.41, 0.505, 48),
     hub: new THREE.CylinderGeometry(0.09, 0.09, 0.1, 10).rotateX(Math.PI / 2),
     spindle: new THREE.CylinderGeometry(0.04, 0.04, 1.9, 8),
     tile: new THREE.BoxGeometry(CELL - 0.14, 0.1, TILE_DEPTH - 0.12),
@@ -66,34 +86,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     bracket: new THREE.BoxGeometry(0.06, 0.35, 0.06),
   };
   let chevronTex = null; // made on first use (needs a canvas)
-  let veinsTex = null;
-
-  // Molten channels between dark crust: the emissive map of every lava strip.
-  function lavaVeins() {
-    if (veinsTex) return veinsTex;
-    const c = document.createElement('canvas');
-    c.width = c.height = 128;
-    const g = c.getContext('2d');
-    g.fillStyle = '#ffb060';
-    g.fillRect(0, 0, 128, 128);
-    let seed = 7;
-    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let k = 0; k < 70; k++) {
-      const x = rnd() * 128, y = rnd() * 128, r = 5 + rnd() * 9;
-      const grad = g.createRadialGradient(x, y, r * 0.2, x, y, r);
-      grad.addColorStop(0, '#3a0a00');
-      grad.addColorStop(0.75, '#9a2a00');
-      grad.addColorStop(1, 'rgba(255,120,40,0)');
-      g.fillStyle = grad;
-      g.beginPath();
-      g.arc(x, y, r, 0, Math.PI * 2);
-      g.fill();
-    }
-    veinsTex = new THREE.CanvasTexture(c);
-    veinsTex.colorSpace = THREE.SRGBColorSpace;
-    veinsTex.wrapS = veinsTex.wrapT = THREE.RepeatWrapping;
-    return veinsTex;
-  }
+  mat.scorch.alphaMap = scorchTexture();
+  mat.plate.map = rustTexture();
 
   function chevrons() {
     if (chevronTex) return chevronTex;
@@ -126,31 +120,52 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
 
   // ---- the hazards ----
 
+  // A 2 m channel of molten rock sunk between basalt lips, scorched stone
+  // around it, embers rising and a low red light guttering over it. The cold
+  // twist looks exactly as hot until it is stepped in, then cools to grey rock
+  // with dull seams; the landing twist's next cell flares into the same lava.
   function lava(h, group, owned) {
     const [a, b] = hazardSpan(h);
     const c = (a + b) / 2;
-    const glowMat = new THREE.MeshStandardMaterial({ color: 0x2a0600, emissive: 0xff3c00, emissiveMap: lavaVeins(), emissiveIntensity: 1.1, roughness: 0.9 });
-    owned.push(glowMat);
-    const strip = place(h, new THREE.Mesh(geo.lavaStrip, glowMat), c, 0, 0.02);
-    const near = place(h, new THREE.Mesh(geo.crust, mat.lavaCrust), c - 1.08, 0, 0.018);
-    const far = place(h, new THREE.Mesh(geo.crust, mat.lavaCrust), c + 1.08, 0, 0.018);
+    const cold = h.variant === 'cold';
+    const surface = cold ? lavaMaterial(1) : mat.lava;
+    const landingMat = lavaMaterial(0);
+    owned.push(landingMat);
+    if (cold) owned.push(surface);
+    const yaw = yawOf(h.dir);
+    const strip = place(h, new THREE.Mesh(geo.lavaStrip, surface), c, 0, 0.025);
+    const scorch = place(h, new THREE.Mesh(geo.scorch, mat.scorch), c, 0, 0.003);
+    const lips = [
+      place(h, new THREE.Mesh(geo.lipEnd, mat.lip), c - 1.06, 0, 0),
+      place(h, new THREE.Mesh(geo.lipEnd, mat.lip), c + 1.06, 0, 0),
+      place(h, new THREE.Mesh(geo.lipSide, mat.lip), c, -(HALF - 0.24), 0, yaw + Math.PI / 2),
+      place(h, new THREE.Mesh(geo.lipSide, mat.lip), c, HALF - 0.24, 0, yaw + Math.PI / 2),
+    ];
+    const embers = place(h, new THREE.Points(geo.embers, mat.embers), c, 0, 0.03);
     // The landing twist: the safe-looking cell past the strip turns to lava.
-    const landing = place(h, new THREE.Mesh(geo.lavaCell, glowMat), c + CELL, 0, 0.021);
-    landing.visible = false;
-    group.add(strip, near, far, landing);
+    const landing = place(h, new THREE.Mesh(geo.lavaCell, landingMat), c + CELL, 0, 0.026);
+    const landingEmbers = place(h, new THREE.Points(geo.embers, mat.embers), c + CELL, 0, 0.03);
+    landing.visible = landingEmbers.visible = false;
+    group.add(scorch, strip, ...lips, embers, landing, landingEmbers);
     const p = hazardToWorld(h, c, 0);
+    let landedAt = null;
+    let revealedAt = null;
     return {
-      torch: [p.x, p.z],
+      torch: [p.x, p.z, LAVA_LIGHT],
       tick(now, still) {
         const st = h.state;
-        landing.visible = Boolean(st.landing);
-        if (h.variant === 'cold' && st.revealed) {
-          glowMat.color.setHex(0x3a302b);
-          glowMat.emissive.setHex(0x2a0a04);
-          glowMat.emissiveIntensity = 0.6;
-          return;
+        landing.visible = landingEmbers.visible = Boolean(st.landing);
+        if (!st.landing) landedAt = null;
+        else if (landedAt === null) landedAt = now;
+        landingMat.userData.heat.value = landedAt === null ? 0 : still ? 1 : Math.min(1, 0.35 + 0.65 * (now - landedAt) / FLARE_MS);
+        if (cold && st.revealed) {
+          if (revealedAt === null) {
+            revealedAt = now;
+            removeTorches(torchKey(h)); // no light, no embers: it was never hot
+            embers.visible = false;
+          }
+          surface.userData.heat.value = still ? 0 : Math.max(0, 1 - (now - revealedAt) / COOL_MS);
         }
-        glowMat.emissiveIntensity = still ? 1.1 : 1 + 0.25 * Math.sin(now * 0.003) + 0.1 * Math.sin(now * 0.0113);
       },
     };
   }
@@ -196,19 +211,23 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     const spots = [];
     for (let s0 = a + HALF; s0 < b; s0 += CELL) for (const ds of offs) for (const dl of offs) spots.push([s0 + ds, dl]);
     const plateGeo = flat(new THREE.PlaneGeometry(CELL - 0.15, b - a - 0.15));
+    const uv = plateGeo.attributes.uv;
+    for (let k = 0; k < uv.count; k++) uv.setY(k, uv.getY(k) * (b - a) / CELL); // one rust tile per cell, not stretched
     const holes = new THREE.InstancedMesh(geo.hole, mat.hole, spots.length);
+    const rims = new THREE.InstancedMesh(geo.holeRim, mat.holeRim, spots.length);
     const pins = new THREE.InstancedMesh(geo.spike, mat.spike, spots.length);
-    owned.push(plateGeo, holes, pins);
+    owned.push(plateGeo, holes, rims, pins);
     const m = new THREE.Matrix4();
     const yaw = yawOf(h.dir);
     spots.forEach(([s, lat], k) => {
       const p = hazardToWorld(h, s, lat);
       holes.setMatrixAt(k, m.makeTranslation(p.x, 0.008, p.z));
+      rims.setMatrixAt(k, m.makeTranslation(p.x, 0.007, p.z));
       pins.setMatrixAt(k, m.makeTranslation(p.x, 0, p.z));
     });
     const rising = new THREE.Group();
     rising.add(pins);
-    group.add(place(h, new THREE.Mesh(plateGeo, mat.plate), (a + b) / 2, 0, 0.004, yaw), holes, rising);
+    group.add(place(h, new THREE.Mesh(plateGeo, mat.plate), (a + b) / 2, 0, 0.004, yaw), holes, rims, rising);
     const DOWN = -0.56; // tips below the floor
     const PEEK = -0.4; // tips just showing: about to pop
     return {
@@ -226,19 +245,24 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
   function makeBlade(tall) {
     const pivot = new THREE.Group();
     const spinners = [];
+    const blurs = [];
     for (const y of tall ? [0.45, 1.35] : [0.05]) {
       const spin = new THREE.Group();
       spin.position.y = y;
       spin.add(new THREE.Mesh(geo.disc, mat.blade), new THREE.Mesh(geo.rim, mat.bladeRim), new THREE.Mesh(geo.hub, mat.rail));
-      pivot.add(spin);
+      const blur = new THREE.Group();
+      blur.position.y = y;
+      blur.add(new THREE.Mesh(geo.blur, mat.blur), new THREE.Mesh(geo.blurTeeth, mat.blurTeeth));
+      pivot.add(spin, blur);
       spinners.push(spin);
+      blurs.push(blur);
     }
     if (tall) {
       const spindle = new THREE.Mesh(geo.spindle, mat.rail);
       spindle.position.y = 0.95;
       pivot.add(spindle);
     }
-    return { pivot, spinners };
+    return { pivot, spinners, blurs };
   }
 
   function saw(h, group) {
@@ -255,6 +279,7 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
           if (!at) return;
           place(h, bl.pivot, at.s, at.lat, 0);
           if (!still) for (const sp of bl.spinners) sp.rotation.z = now * 0.025;
+          for (const b of bl.blurs) b.visible = !still; // a still blade has no smear
         });
       },
     };
@@ -345,8 +370,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     const group = new THREE.Group();
     const owned = [];
     const art = BUILD[h.type](h, group, owned);
-    const torch = art.torch ? `hazard:${h.id}` : null;
-    if (torch) addTorch(torch, art.torch[0], art.torch[1]);
+    const torch = art.torch ? torchKey(h) : null;
+    if (torch) addTorch(torch, art.torch[0], art.torch[1], art.torch[2]);
     group.position.y = blockY(h.corridorId) ?? 0;
     root.add(group);
     entries.set(h.id, { h, group, owned, tick: art.tick, torch, removeAt: undefined });
@@ -376,6 +401,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
 
   function update(now, level) {
     const still = reduced();
+    tickLava(now, still);
+    mat.embers.uniforms.uPx.value = innerHeight * Math.min(devicePixelRatio, 1.4) / 2;
     const live = level?.hazards ? new Set(level.hazards) : new Set();
     for (const [id, e] of [...entries]) {
       // A hazard the level no longer has goes too (unless it is waiting for a slam).
@@ -416,4 +443,57 @@ function sawGeometry(r, teeth) {
   }
   s.closePath();
   return new THREE.ExtrudeGeometry(s, { depth: 0.03, bevelEnabled: false }).translate(0, 0, -0.015);
+}
+
+// A spike: a six-sided cone, rust-brown at the root and worn steel at the tip
+// (vertex colours, so one shared material serves every spike).
+function spikeGeometry() {
+  const g = new THREE.ConeGeometry(0.07, 0.5, 6).translate(0, 0.25, 0);
+  const pos = g.attributes.position;
+  const col = new Float32Array(pos.count * 3);
+  const rust = new THREE.Color(0x5a3320);
+  const steel = new THREE.Color(0xb8b4ae);
+  const c = new THREE.Color();
+  for (let k = 0; k < pos.count; k++) {
+    const t = Math.min(1, Math.max(0, (pos.getY(k) - 0.18) / 0.32));
+    c.copy(rust).lerp(steel, t * t);
+    col.set([c.r, c.g, c.b], k * 3);
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+
+// Pitted, rust-streaked iron (one tile per corridor cell).
+function rustTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = '#2c2824';
+  g.fillRect(0, 0, 256, 256);
+  let seed = 23;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const blot = (x, y, r, col) => {
+    const grad = g.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, col);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grad;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+  };
+  for (let k = 0; k < 60; k++) blot(rnd() * 256, rnd() * 256, 10 + rnd() * 40, `rgba(${92 + rnd() * 40 | 0},${52 + rnd() * 20 | 0},${28 + rnd() * 10 | 0},${0.25 + rnd() * 0.35})`);
+  for (let k = 0; k < 40; k++) blot(rnd() * 256, rnd() * 256, 4 + rnd() * 14, `rgba(20,16,14,${0.4 + rnd() * 0.4})`);
+  // Streaks running down the plate, and fine grit.
+  for (let k = 0; k < 24; k++) {
+    g.fillStyle = `rgba(${90 + rnd() * 40 | 0},45,20,${0.12 + rnd() * 0.15})`;
+    g.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 3, 20 + rnd() * 70);
+  }
+  for (let k = 0; k < 3000; k++) {
+    const v = rnd() * 60 | 0;
+    g.fillStyle = `rgba(${v},${v * 0.8 | 0},${v * 0.6 | 0},0.25)`;
+    g.fillRect(rnd() * 256, rnd() * 256, 1, 1);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
 }
