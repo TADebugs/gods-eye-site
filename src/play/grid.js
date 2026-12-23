@@ -1,0 +1,283 @@
+// The level model. The floor is a grid of 3 m cells. GOD adds blocks (rooms
+// and corridors) by attaching them to open exits; everything else is wall.
+// This file owns placement rules, the Covenant checks that concern space,
+// collision, line of sight and enemy path-finding. It knows nothing about
+// three.js.
+
+export const CELL = 3;
+export const DIRS = {
+  N: { di: 0, dj: -1, opposite: 'S' },
+  S: { di: 0, dj: 1, opposite: 'N' },
+  E: { di: 1, dj: 0, opposite: 'W' },
+  W: { di: -1, dj: 0, opposite: 'E' },
+};
+const LIMIT = 40; // cells from the origin in any direction
+
+const key = (i, j) => `${i},${j}`;
+const edgeKey = (a, b) => {
+  const ka = key(a[0], a[1]);
+  const kb = key(b[0], b[1]);
+  return ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+};
+
+export const toWorld = (i, j) => ({ x: i * CELL, z: j * CELL });
+export const toCell = (x, z) => [Math.round(x / CELL), Math.round(z / CELL)];
+
+export function createLevel(number) {
+  const level = {
+    number,
+    blocks: [],
+    cells: new Map(), // "i,j" -> block id
+    open: new Set(), // open edges between cells
+    wayUp: null, // { block, i, j }
+    nextId: 1,
+  };
+  // The first room: 3x3 cells centred on the origin, with a potential exit on every side.
+  addRoom(level, -1, -1, 3, null);
+  return level;
+}
+
+function makeExits(block, sides) {
+  for (const dir of sides) {
+    const cell = sideMiddle(block, dir);
+    block.exits.push({ id: `${block.id}.${dir}`, dir, cell, state: 'potential', to: null });
+  }
+}
+
+function sideMiddle(block, dir) {
+  const { i0, j0, w, h } = block;
+  if (dir === 'N') return [i0 + Math.floor(w / 2), j0];
+  if (dir === 'S') return [i0 + Math.floor(w / 2), j0 + h - 1];
+  if (dir === 'E') return [i0 + w - 1, j0 + Math.floor(h / 2)];
+  return [i0, j0 + Math.floor(h / 2)];
+}
+
+function claim(level, block) {
+  for (let i = block.i0; i < block.i0 + block.w; i++) {
+    for (let j = block.j0; j < block.j0 + block.h; j++) {
+      block.cells.push([i, j]);
+      level.cells.set(key(i, j), block.id);
+      if (i + 1 < block.i0 + block.w) level.open.add(edgeKey([i, j], [i + 1, j]));
+      if (j + 1 < block.j0 + block.h) level.open.add(edgeKey([i, j], [i, j + 1]));
+    }
+  }
+  level.blocks.push(block);
+}
+
+function addRoom(level, i0, j0, size, entryDir) {
+  const block = { id: `B${level.nextId++}`, kind: 'room', i0, j0, w: size, h: size, size, cells: [], exits: [], bornAt: performance.now() };
+  claim(level, block);
+  makeExits(block, ['N', 'E', 'S', 'W'].filter((d) => d !== entryDir));
+  return block;
+}
+
+function addCorridor(level, start, dir, length, deadEnd) {
+  const { di, dj } = DIRS[dir];
+  const end = [start[0] + di * (length - 1), start[1] + dj * (length - 1)];
+  const i0 = Math.min(start[0], end[0]);
+  const j0 = Math.min(start[1], end[1]);
+  const horizontal = di !== 0;
+  const block = {
+    id: `B${level.nextId++}`, kind: 'corridor', i0, j0, w: horizontal ? length : 1, h: horizontal ? 1 : length,
+    length, dir, deadEnd, cells: [], exits: [], bornAt: performance.now(),
+  };
+  claim(level, block);
+  if (!deadEnd) block.exits.push({ id: `${block.id}.${dir}`, dir, cell: end, state: 'potential', to: null });
+  return block;
+}
+
+const isFree = (level, i, j) => Math.abs(i) <= LIMIT && Math.abs(j) <= LIMIT && !level.cells.has(key(i, j));
+
+function rectFree(level, i0, j0, w, h) {
+  for (let i = i0; i < i0 + w; i++) for (let j = j0; j < j0 + h; j++) if (!isFree(level, i, j)) return false;
+  return true;
+}
+
+function roomRect(n, dir, size) {
+  const half = Math.floor(size / 2);
+  if (dir === 'E') return [n[0], n[1] - half];
+  if (dir === 'W') return [n[0] - size + 1, n[1] - half];
+  if (dir === 'S') return [n[0] - half, n[1]];
+  return [n[0] - half, n[1] - size + 1];
+}
+
+export function findExit(level, id) {
+  for (const block of level.blocks) {
+    const exit = block.exits.find((e) => e.id === id);
+    if (exit) return { block, exit };
+  }
+  return null;
+}
+
+export const openExits = (level) => level.blocks.flatMap((b) => b.exits.filter((e) => e.state === 'potential').map((e) => ({ ...e, block: b.id })));
+
+// How much fits in front of an exit: the longest corridor and the largest room.
+export function spaceAhead(level, exit) {
+  const { di, dj } = DIRS[exit.dir];
+  let corridor = 0;
+  while (corridor < 7 && isFree(level, exit.cell[0] + di * (corridor + 1), exit.cell[1] + dj * (corridor + 1))) corridor++;
+  const n = [exit.cell[0] + di, exit.cell[1] + dj];
+  let room = 0;
+  for (let size = 5; size >= 3; size--) {
+    const [i0, j0] = roomRect(n, exit.dir, size);
+    if (rectFree(level, i0, j0, size, size)) { room = size; break; }
+  }
+  return { corridor, room };
+}
+
+function connect(level, from, exit, newBlock, n) {
+  exit.state = 'connected';
+  exit.to = newBlock.id;
+  level.open.add(edgeKey(exit.cell, n));
+  newBlock.entry = { from: from.id, cell: n, dir: DIRS[exit.dir].opposite };
+}
+
+// Apply one build order. Returns { ok, block?, note } and never throws.
+export function applyBuild(level, order, prevBlock) {
+  const exitId = order.exit === 'prev' && prevBlock ? prevBlock.exits.find((e) => e.state === 'potential')?.id : order.exit;
+  if (order.op === 'corridor' || order.op === 'room') {
+    const found = exitId && findExit(level, exitId);
+    if (!found || found.exit.state !== 'potential') return { ok: false, note: `no open exit ${order.exit}` };
+    const { block: from, exit } = found;
+    const space = spaceAhead(level, exit);
+    const { di, dj } = DIRS[exit.dir];
+    const n = [exit.cell[0] + di, exit.cell[1] + dj];
+    if (order.op === 'corridor') {
+      const wanted = clampInt(order.length, 2, 7, 4);
+      const length = Math.min(wanted, space.corridor);
+      if (length < 2) return { ok: false, note: `no room for a corridor at ${exit.id}` };
+      const block = addCorridor(level, n, exit.dir, length, Boolean(order.dead_end));
+      connect(level, from, exit, block, n);
+      return { ok: true, block, note: length < wanted ? `corridor shortened to ${length}` : null };
+    }
+    const wanted = clampInt(order.size, 3, 5, 4);
+    const size = Math.min(wanted, space.room);
+    if (size < 3) return { ok: false, note: `no room for a room at ${exit.id}` };
+    const [i0, j0] = roomRect(n, exit.dir, size);
+    const block = addRoom(level, i0, j0, size, DIRS[exit.dir].opposite);
+    connect(level, from, exit, block, n);
+    return { ok: true, block, note: size < wanted ? `room shrunk to ${size}` : null };
+  }
+  if (order.op === 'seal') {
+    const found = exitId && findExit(level, exitId);
+    if (!found || found.exit.state !== 'potential') return { ok: false, note: `nothing to seal at ${order.exit}` };
+    // Covenant: a way forward must always remain.
+    if (!level.wayUp && openExits(level).length <= 1) return { ok: false, note: 'the Covenant forbids sealing the last way forward' };
+    found.exit.state = 'sealed';
+    return { ok: true, sealed: found.exit, note: null };
+  }
+  if (order.op === 'way_up') {
+    if (level.wayUp) return { ok: false, note: 'a way up already exists' };
+    const block = level.blocks.find((b) => b.id === order.block && b.kind === 'room') ?? null;
+    if (!block) return { ok: false, note: `way up needs a room, got ${order.block}` };
+    const i = block.i0 + Math.floor(block.w / 2);
+    const j = block.j0 + Math.floor(block.h / 2);
+    level.wayUp = { block: block.id, i, j };
+    return { ok: true, wayUp: level.wayUp, note: null };
+  }
+  return { ok: false, note: `unknown order ${order.op}` };
+}
+
+// The Covenant's last resort: place the way up in the room farthest from the player.
+export function forceWayUp(level, playerCell) {
+  const rooms = level.blocks.filter((b) => b.kind === 'room');
+  rooms.sort((a, b) => dist2(b, playerCell) - dist2(a, playerCell));
+  return applyBuild(level, { op: 'way_up', block: rooms[0].id });
+}
+const dist2 = (b, [i, j]) => (b.i0 + b.w / 2 - i) ** 2 + (b.j0 + b.h / 2 - j) ** 2;
+
+function clampInt(v, lo, hi, fallback) {
+  const n = Number.isFinite(v) ? Math.round(v) : fallback;
+  return Math.max(lo, Math.min(hi, n));
+}
+
+export const blockAt = (level, i, j) => level.cells.get(key(i, j)) ?? null;
+export const isOpen = (level, a, b) => level.open.has(edgeKey(a, b));
+
+// Movement: may a circle of radius r go from (x0,z0) to (x,z)?
+export function canStand(level, fromX, fromZ, x, z, r = 0.35) {
+  const home = toCell(fromX, fromZ);
+  const centre = toCell(x, z);
+  if (!level.cells.has(key(centre[0], centre[1]))) return false;
+  if ((centre[0] !== home[0] || centre[1] !== home[1]) && !isOpen(level, home, centre)) return false;
+  for (const [ox, oz] of [[r, 0], [-r, 0], [0, r], [0, -r]]) {
+    const c = toCell(x + ox, z + oz);
+    if (c[0] === centre[0] && c[1] === centre[1]) continue;
+    if (!level.cells.has(key(c[0], c[1])) || !isOpen(level, centre, c)) return false;
+  }
+  return true;
+}
+
+// Line of sight: walk the segment and refuse to cross a wall.
+export function lineOfSight(level, ax, az, bx, bz) {
+  const steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 0.4);
+  let prev = toCell(ax, az);
+  for (let s = 1; s <= steps; s++) {
+    const t = s / steps;
+    const c = toCell(ax + (bx - ax) * t, az + (bz - az) * t);
+    if (c[0] === prev[0] && c[1] === prev[1]) continue;
+    if (!level.cells.has(key(c[0], c[1]))) return false;
+    const diagonal = c[0] !== prev[0] && c[1] !== prev[1];
+    if (diagonal) {
+      const viaA = [c[0], prev[1]];
+      const viaB = [prev[0], c[1]];
+      const okA = level.cells.has(key(...viaA)) && isOpen(level, prev, viaA) && isOpen(level, viaA, c);
+      const okB = level.cells.has(key(...viaB)) && isOpen(level, prev, viaB) && isOpen(level, viaB, c);
+      if (!okA && !okB) return false;
+    } else if (!isOpen(level, prev, c)) return false;
+    prev = c;
+  }
+  return true;
+}
+
+// Breadth-first search over open edges; returns the next cell to walk toward.
+export function nextStep(level, from, to) {
+  const start = key(from[0], from[1]);
+  const goal = key(to[0], to[1]);
+  if (start === goal) return to;
+  const came = new Map([[start, null]]);
+  const queue = [from];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const { di, dj } of Object.values(DIRS)) {
+      const nb = [cur[0] + di, cur[1] + dj];
+      const k = key(nb[0], nb[1]);
+      if (came.has(k) || !level.cells.has(k) || !isOpen(level, cur, nb)) continue;
+      came.set(k, cur);
+      if (k === goal) {
+        let step = nb;
+        let back = cur;
+        while (back && key(back[0], back[1]) !== start) { step = back; back = came.get(key(back[0], back[1])); }
+        return step;
+      }
+      queue.push(nb);
+    }
+  }
+  return null;
+}
+
+// Cells far enough from the player to spawn on (Covenant: never within 4 m).
+export function spawnCell(level, blockId, playerX, playerZ) {
+  const block = level.blocks.find((b) => b.id === blockId) ?? level.blocks[level.blocks.length - 1];
+  const cells = [...block.cells].sort(() => Math.random() - 0.5);
+  const far = cells.find(([i, j]) => Math.hypot(i * CELL - playerX, j * CELL - playerZ) >= 4);
+  if (far) return far;
+  const anywhere = level.blocks.flatMap((b) => b.cells).find(([i, j]) => Math.hypot(i * CELL - playerX, j * CELL - playerZ) >= 6);
+  return anywhere ?? null;
+}
+
+// What GOD is told about the level, in compact JSON.
+export function describe(level, extra) {
+  return {
+    level: level.number,
+    blocks: level.blocks.map((b) => (b.kind === 'room'
+      ? { id: b.id, kind: 'room', size: b.size }
+      : { id: b.id, kind: 'corridor', length: b.length, dead_end: b.deadEnd || undefined })),
+    open_exits: openExits(level).map((e) => {
+      const space = spaceAhead(level, e);
+      return { id: e.id, facing: e.dir, max_corridor: space.corridor, max_room: space.room };
+    }),
+    way_up: level.wayUp ? { block: level.wayUp.block } : null,
+    ...extra,
+  };
+}

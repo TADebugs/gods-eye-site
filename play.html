@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>God's Eye · Play: the dungeon an AI builds around you</title>
+  <meta name="description" content="A browser rebuild of God's Eye: an AI watches your screen, builds the dungeon around you as you play, and decides when you earn the next level.">
+  <meta property="og:title" content="God's Eye: the dungeon is built by an AI while you play it">
+  <meta property="og:description" content="GOD watches through your eyes and his, designs the level around you, and sends his angels. LUCIFER can only ask questions.">
+  <meta property="og:image" content="https://godseye.tanmaydesai.xyz/og.jpg">
+  <meta property="og:url" content="https://godseye.tanmaydesai.xyz/play">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#050808">
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/src/play/play.css">
+</head>
+<body>
+  <canvas id="view" aria-hidden="true" tabindex="-1"></canvas>
+  <div class="vignette" aria-hidden="true"></div>
+  <div class="fx fx-hurt" id="fx-hurt" aria-hidden="true"></div>
+  <div class="fx fx-freeze" id="fx-freeze" aria-hidden="true"><span>YOU MET ITS EYES</span></div>
+  <div class="fx fx-look" id="fx-look" aria-hidden="true"></div>
+
+  <header>
+    <a href="/" class="brand">✺ <span>GOD'S EYE</span></a>
+    <span class="level" id="level">LEVEL 1</span>
+    <button id="help" type="button">HOW TO PLAY</button>
+  </header>
+
+  <p class="intent" id="intent" aria-live="polite"></p>
+
+  <div class="eye" id="eye">
+    <div class="eye-icon" aria-hidden="true"><i></i></div>
+    <div>
+      <span class="eye-label" id="eye-label">GOD IS WATCHING</span>
+      <span class="eye-sub" id="eye-sub">&nbsp;</span>
+    </div>
+  </div>
+
+  <div class="frames" id="frames" hidden>
+    <figure><img id="frame-player" alt="What you saw when GOD looked"><figcaption>YOUR EYES</figcaption></figure>
+    <figure><img id="frame-god" alt="What GOD saw from above and behind you"><figcaption>GOD'S EYE</figcaption></figure>
+  </div>
+
+  <section class="minimap" aria-label="Map of the dungeon GOD has built">
+    <div class="map-head"><span>GOD'S DUNGEON</span><span id="map-count">1 BLOCK</span></div>
+    <svg id="minimap" role="img" aria-label="Map"></svg>
+  </section>
+
+  <div class="hp" aria-label="Health">
+    <span>HP</span><div class="bar"><i id="hp-bar"></i></div><b id="hp-num">100</b>
+  </div>
+
+  <p class="lucifer" id="lucifer" aria-live="polite"></p>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <div class="crosshair" aria-hidden="true">+</div>
+
+  <div class="touch" aria-label="Touch controls">
+    <div class="pad">
+      <button data-move="forward" aria-label="Move forward">↑</button>
+      <button data-move="left" aria-label="Move left">←</button>
+      <button data-move="backward" aria-label="Move back">↓</button>
+      <button data-move="right" aria-label="Move right">→</button>
+    </div>
+    <button class="strike-btn" id="strike-btn" type="button">STRIKE</button>
+  </div>
+
+  <section class="intro" id="intro">
+    <p class="eyebrow">GOD'S EYE / PLAYABLE RECONSTRUCTION</p>
+    <h1>NOTHING HERE<br><em>EXISTS YET.</em></h1>
+    <p class="lede">You wake in a single room. Every corridor, every room and every angel after this is decided by an AI watching you, through your eyes and from above.</p>
+    <ul class="rules">
+      <li><b>GOD</b> builds the dungeon around you, sends his angels, and decides when you earn the way up.</li>
+      <li><b>LUCIFER</b> sees everything GOD does, but is cursed to help only by asking questions.</li>
+      <li><b>THE COVENANT</b> keeps GOD fair: clear a level and he must open the way up.</li>
+      <li>Climb as high as you can. Die, and a new dungeon is built from nothing.</li>
+    </ul>
+    <div class="controls">
+      <span><b>W A S D</b> move</span>
+      <span><b>DRAG</b> look</span>
+      <span><b>SPACE / CLICK</b> strike</span>
+      <span><b>M</b> bigger map</span>
+    </div>
+    <div class="threats">
+      <span><i class="dot white"></i>White angel · 2 HP a hit</span>
+      <span><i class="dot red"></i>Red angel · 5 HP · don't meet its eyes</span>
+      <span><i class="dot fox"></i>Fox · catch it in 60 s for a full heal</span>
+    </div>
+    <button class="primary" id="begin" type="button" disabled>WAKE UP <span>↗</span></button>
+    <small id="ai-status">GOD runs on Claude Haiku 5.5 through Vercel AI Gateway. Each time he looks, two small frames of this page are sent to the model and nothing is stored.</small>
+  </section>
+
+  <section class="recap" id="recap" hidden aria-labelledby="recap-title">
+    <div class="recap-inner">
+      <p class="eyebrow">GOD CORRECTED THE ANOMALY</p>
+      <h2 id="recap-title">The dungeon that existed <em>only for you.</em></h2>
+      <div class="recap-stats" id="recap-stats"></div>
+      <div class="recap-grid">
+        <div class="recap-map"><p class="eyebrow">WHAT GOD BUILT ON YOUR LAST LEVEL</p><svg id="recap-map" role="img" aria-label="Map of the last level"></svg></div>
+        <div class="recap-how">
+          <p class="eyebrow">WHAT JUST HAPPENED</p>
+          <ol>
+            <li><b>Capture.</b> Every time the eye opened, the game took two frames: your view and GOD's view from above.</li>
+            <li><b>Interpret.</b> Both frames, the map as JSON and how GOD's last plans went were sent to one model.</li>
+            <li><b>Respond.</b> One answer, two personas: GOD's build orders, spawns and intent, and LUCIFER's question.</li>
+            <li><b>Execute.</b> The game checked every order against the Covenant and the grid, then built it in front of you.</li>
+          </ol>
+          <p class="small">The original Unity game does the same loop with <code>ScreenshotCapture.cs</code> → <code>ClaudeAPIClient.cs</code> → <code>DualAIController.cs</code> → <code>GodPlanExecutor.cs</code>.</p>
+        </div>
+      </div>
+      <p class="eyebrow">EVERY TIME GOD LOOKED</p>
+      <ol class="timeline" id="timeline"></ol>
+      <div class="recap-actions">
+        <button class="primary" id="again" type="button">A NEW DUNGEON <span>↗</span></button>
+        <a class="ghost" href="/">ABOUT THE PROJECT</a>
+        <a class="ghost" href="https://github.com/TADebugs/Gods_Eye" target="_blank" rel="noreferrer">UNITY SOURCE ↗</a>
+      </div>
+      <p class="small disclosure">What's real: the GOD/LUCIFER personas follow the Unity project's prompt; enemy behaviour follows its scripts; every plan marked LIVE came from the model during your run. What's reconstructed: this browser dungeon, the building kit and the Covenant are the web version's design. Plans marked STAND-IN came from a rule-based GOD when the live model wasn't available.</p>
+    </div>
+  </section>
+
+  <div class="fallback" id="fallback" hidden>3D isn't available on this device. <a href="/">Read about God's Eye</a>.</div>
+  <script type="module" src="/src/play/main.js"></script>
+</body>
+</html>
