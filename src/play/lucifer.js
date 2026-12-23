@@ -102,7 +102,15 @@ export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) 
   const take = (list) => (list ?? []).find((l) => !used.has(l));
   return {
     load(planQuips) {
-      plan = planQuips && typeof planQuips === 'object' ? planQuips : {};
+      plan = {};
+      if (!planQuips || typeof planQuips !== 'object') return;
+      for (const [k, v] of Object.entries(planQuips)) {
+        if (!Array.isArray(v)) continue;
+        plan[k] = v
+          .filter((l) => typeof l === 'string')
+          .map((l) => l.trim())
+          .filter((l) => l.endsWith('?') && l.split(/\s+/).length <= 14);
+      }
     },
     say(eventType, now) {
       if (now - last < minGapMs) return null;

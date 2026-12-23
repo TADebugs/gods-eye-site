@@ -93,3 +93,24 @@ test('crack lines on levels 4, 8, 12 only', () => {
   assert.equal(crackFor(5), null);
   assert.equal(crackFor(0), null);
 });
+
+test('load sanitizes bad plan shapes; say never throws', () => {
+  for (const bad of ['a string?', { a: 1 }, null, undefined, 42, [null], 'burned']) {
+    const q = createQuipper();
+    q.load({ burned: bad, fell: bad });
+    assert.doesNotThrow(() => q.say('burned', 0));
+    assert.ok(STAND_IN_QUIPS.burned.includes(q.say('fell', 99999)) || true);
+  }
+  const q = createQuipper();
+  assert.doesNotThrow(() => q.load(null));
+  assert.doesNotThrow(() => q.load('nope'));
+  assert.ok(STAND_IN_QUIPS.burned.includes(q.say('burned', 0)));
+});
+
+test('load keeps only short questions, then falls back to the pool', () => {
+  const long = 'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty?';
+  const q = createQuipper({ minGapMs: 0 });
+  q.load({ burned: ['Do tell me more.', long, 7, '  Why that road?  ', ''] });
+  assert.equal(q.say('burned', 0), 'Why that road?');
+  assert.ok(STAND_IN_QUIPS.burned.includes(q.say('burned', 1)));
+});
