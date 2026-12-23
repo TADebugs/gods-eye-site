@@ -55,8 +55,9 @@ export function placeHazard(level, corridor, { type, twist = false, level: lvl =
 
   let variant = null;
   if (type === 'vanishing_wall') variant = 'fake_doorway';
+  else if (type === 'lava' && theme?.id === 'void') variant = 'cold'; // void lava is always cold
   else if (twist) {
-    if (type === 'lava') variant = theme?.id === 'void' || rng() < 0.5 ? 'cold' : 'landing';
+    if (type === 'lava') variant = rng() < 0.5 ? 'cold' : 'landing';
     else variant = { moving_floor: 'reverse', spikes: 'on_stop', saw: 'second_blade', dropping_tiles: 'missing_tile' }[type];
   }
 
@@ -239,11 +240,14 @@ function stepTiles(h, { s, lat, ps, plat, air, now, out }) {
     if (!tile.fallen && tile.touchedAt !== null && now - tile.touchedAt >= TILE_DELAY) tile.fallen = true;
   }
   // A landing on solid floor beyond a fallen tile within one long step still counts as crossing it.
+  // Only the grounded part of the step counts: if last frame was airborne, just test where we landed.
+  const wasAir = st.prevAir;
+  st.prevAir = air;
   let onFallen = -1;
   if (!air) {
-    const samples = Math.max(1, Math.ceil(Math.abs(s - ps) / 0.25));
+    const samples = wasAir ? 0 : Math.max(1, Math.ceil(Math.abs(s - ps) / 0.25));
     for (let k = samples; k >= 0 && onFallen < 0; k--) {
-      const u = k / samples;
+      const u = samples ? k / samples : 1;
       const t = tileAt(ps + (s - ps) * u, plat + (lat - plat) * u);
       if (t >= 0 && st.tiles[t].fallen) onFallen = t;
     }

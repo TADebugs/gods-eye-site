@@ -365,3 +365,43 @@ test('applyDamage spares at 1 HP once per level, not twice', () => {
   assert.deepEqual(applyDamage(q, 8), { hp: 12, spared: false });
   assert.equal(q.sparedThisLevel, false);
 });
+
+test('void lava is cold even without a twist', () => {
+  for (let n = 0; n < 10; n++) {
+    const { level, c } = setup(4);
+    const h = placeHazard(level, c, { type: 'lava', twist: false, level: 1 }, mulberry32(n), { id: 'void' });
+    assert.equal(h.variant, 'cold');
+  }
+});
+
+// Real-motion jump over a fallen tile (rng 0: a 1-cell hazard at k=1, tiles 1.5..3.0 and 3.0..4.5).
+function tileJump(offset, dt, jump) {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'dropping_tiles', level: 1 }, zero);
+  h.state.tiles[0].fallen = true; // the near 1.5 m tile (s 1.5..3.0) is gone
+  const [a, b] = [CELL - 1.5, CELL + 1.5];
+  const m = createMotion();
+  let s = a - 3 + offset;
+  let now = 0;
+  let fell = false;
+  const takeoff = a - 1.2 + offset;
+  let jumped = false;
+  for (let n = 0; n < Math.round(2.5 / dt) && s < b + 2; n++) {
+    now += dt * 1000;
+    if (jump && !jumped && s >= takeoff) { queueJump(m, now); jumped = true; }
+    stepMotion(m, dt, now);
+    s += WALK * dt;
+    if (stepHazards(level, at(c, s), m, dt, now).fell) fell = true;
+  }
+  return fell;
+}
+
+test('a jump that clears a fallen tile never reports fell, at any takeoff offset', () => {
+  for (const dt of [1 / 60, 0.05]) {
+    for (let off = 0; off <= 0.9; off += 0.05) assert.equal(tileJump(off, dt, true), false, `dt ${dt} offset ${off}`);
+  }
+});
+
+test('walking onto a fallen tile still reports fell', () => {
+  for (const dt of [1 / 60, 0.05]) assert.equal(tileJump(0, dt, false), true);
+});
