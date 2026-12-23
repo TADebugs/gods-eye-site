@@ -1,6 +1,7 @@
 // When GOD looks, what he is told, and what happens when the live model is not
 // available (a scripted stand-in that follows the same rules, clearly labelled).
 import { pickLayout } from './forks.js';
+import { TRAP_SET_DEFAULT } from './hazards.js';
 
 export const CADENCE = {
   firstLookMs: 6000,
@@ -127,6 +128,8 @@ export function standIn(state, rng = Math.random) {
     }
   }
 
+  if (fork) chooseTraps(fork, state.level ?? 1, rng, pick);
+
   return {
     intent,
     reasoning: 'Scripted stand-in: the live model was not available, so a rule-based GOD made this plan from the same state.',
@@ -138,4 +141,21 @@ export function standIn(state, rng = Math.random) {
     lucifer_question: question,
     source: 'stand-in',
   };
+}
+
+// Traps for the stand-in: at most one per road; below level 5 at most one road
+// is trapped, from level 5 both may be. On levels 1-2 the way-up road is never
+// trapped, so the early game stays fair. Harder traps every 4 levels.
+function chooseTraps(fork, lvl, rng, pick) {
+  const chance = Math.min(0.75, 0.35 + 0.1 * lvl);
+  const open = fork.routes.filter((r) => !(lvl <= 2 && r.way_up));
+  const trap = (r) => {
+    r.hazard = { type: pick(TRAP_SET_DEFAULT), twist: rng() < 0.5, level: Math.min(3, 1 + Math.floor((lvl - 1) / 4)) };
+    r.length = Math.max(3, r.length); // a trap needs a cell to read it and a cell to land
+  };
+  if (lvl < 5) {
+    if (open.length && rng() < chance) trap(pick(open));
+  } else {
+    for (const r of open) if (rng() < chance) trap(r);
+  }
 }

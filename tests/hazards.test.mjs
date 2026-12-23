@@ -405,3 +405,121 @@ test('a jump that clears a fallen tile never reports fell, at any takeoff offset
 test('walking onto a fallen tile still reports fell', () => {
   for (const dt of [1 / 60, 0.05]) assert.equal(tileJump(0, dt, false), true);
 });
+
+// ---- Task 9: respawn after a fall ------------------------------------------
+
+import { findExit, blockAt as blockAtCell } from '../src/play/grid.js';
+import { repairFork, applyFork, commitIfEntered, sealByGod, planFork } from '../src/play/forks.js';
+import { respawnPoint, TRAP_SET_DEFAULT, rearmTiles, spikePhase, sawBlades } from '../src/play/hazards.js';
+
+const ckey = ([i, j]) => `${i},${j}`;
+// Two long roads from the first room, a dropping-tiles hazard on each corridor.
+function trappedFork(rng = zero) {
+  const level = createLevel(1);
+  const p = repairFork(level, [0, 0], { layout: 'two_walls', routes: [{ exit: 'B1.N', length: 5, room_size: 3 }, { exit: 'B1.E', length: 5, room_size: 3 }] }, { rng });
+  const fork = applyFork(level, p, { now: 0 });
+  assert.ok(fork, 'fork applied');
+  const byId = (id) => level.blocks.find((b) => b.id === id);
+  const [hA, hB] = fork.routes.map((r) => placeHazard(level, byId(r.corridorId), { type: 'dropping_tiles', level: 1 }, rng));
+  assert.ok(hA && hB);
+  return { level, fork, hA, hB, byId };
+}
+const deeper = (level, route, depth) => {
+  const c = level.blocks.find((b) => b.id === route.corridorId);
+  const { di, dj } = DIRS[c.dir];
+  return [c.entry.cell[0] + di * (depth - 1), c.entry.cell[1] + dj * (depth - 1)];
+};
+const standable = (level, cell) => level.cells.has(ckey(cell));
+
+test('respawnPoint: a fall in the chosen road wakes you at that corridor\'s first cell', () => {
+  const { level, fork, hA } = trappedFork();
+  const res = commitIfEntered(level, deeper(level, fork.routes[0], 2));
+  assert.equal(res.chosen.id, 'A');
+  const cell = respawnPoint(level, hA);
+  const c = level.blocks.find((b) => b.id === fork.routes[0].corridorId);
+  assert.deepEqual(cell, c.entry.cell);
+  assert.equal(blockAtCell(level, ...cell), c.id);
+});
+
+test('respawnPoint: while the fork is open it is the fork room\'s cell inside that road\'s door', () => {
+  const { level, fork, hA, hB } = trappedFork();
+  for (const [h, r] of [[hA, fork.routes[0]], [hB, fork.routes[1]]]) {
+    const cell = respawnPoint(level, h);
+    assert.deepEqual(cell, findExit(level, r.exitId).exit.cell);
+    assert.equal(blockAtCell(level, ...cell), fork.baseBlock);
+  }
+});
+
+test('respawnPoint never returns a cell of a sealed (removed) road', () => {
+  const { level, fork, hB } = trappedFork();
+  const removed = new Set(level.blocks.filter((b) => b.id === fork.routes[1].corridorId || b.id === fork.routes[1].roomId).flatMap((b) => b.cells.map(ckey)));
+  commitIfEntered(level, deeper(level, fork.routes[0], 2)); // road B is sealed away
+  const cell = respawnPoint(level, hB); // a stale hazard on the sealed road
+  assert.ok(standable(level, cell), `cell ${cell} is in the level`);
+  assert.ok(!removed.has(ckey(cell)), 'not in the removed road');
+});
+
+test('respawnPoint is always a standable cell, never on a hazard, across forks, commits and seals', () => {
+  let checked = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const rng = mulberry32(seed);
+    const level = createLevel(1);
+    const p = planFork(level, [0, 0], { rng });
+    const fork = applyFork(level, p, { rng, now: 0 });
+    if (!fork) continue;
+    const hs = fork.routes.map((r) => placeHazard(level, level.blocks.find((b) => b.id === r.corridorId), { type: 'spikes', level: 1 }, rng)).filter(Boolean);
+    const outcome = seed % 3;
+    if (outcome === 1) commitIfEntered(level, deeper(level, fork.routes[fork.routes.length - 1], 2));
+    if (outcome === 2) sealByGod(level, fork, [0, 0]);
+    const onHazard = new Set((level.hazards ?? []).flatMap((h) => h.cells.map(ckey)));
+    for (const h of hs) {
+      const cell = respawnPoint(level, h);
+      assert.ok(standable(level, cell), `seed ${seed}: ${cell} is in level.cells`);
+      assert.ok(!onHazard.has(ckey(cell)), `seed ${seed}: ${cell} is not a hazard cell`);
+      checked++;
+    }
+  }
+  assert.ok(checked >= 20, `checked ${checked} hazards`);
+});
+
+test('respawnPoint without a fork (a plain corridor) is the corridor entrance', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'dropping_tiles', level: 1 }, zero);
+  assert.deepEqual(respawnPoint(level, h), c.entry.cell);
+});
+
+test('TRAP_SET_DEFAULT is the five corridor traps', () => {
+  assert.deepEqual(TRAP_SET_DEFAULT, ['spikes', 'saw', 'lava', 'moving_floor', 'dropping_tiles']);
+});
+
+test('rearmTiles puts fallen tiles back, except the twist\'s missing one', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'dropping_tiles', twist: true, level: 1 }, zero);
+  for (const t of h.state.tiles) { t.fallen = true; t.touchedAt = 5; }
+  rearmTiles(h);
+  h.state.tiles.forEach((t, k) => assert.equal(t.fallen, k === h.state.missing));
+  assert.ok(h.state.tiles.every((t, k) => k === h.state.missing || t.touchedAt === null));
+});
+
+test('art clocks match the rules: spikes are up exactly when they hit, the blade is where it cuts', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'spikes', level: 1 }, zero);
+  const k = cellK(c, h.cells[0]);
+  for (let now = 0; now < 5000; now += 130) {
+    const t = setup(5);
+    const h2 = placeHazard(t.level, t.c, { type: 'spikes', level: 1 }, zero);
+    const out = stepHazards(t.level, at(t.c, k * CELL), createMotion(), 0.016, now);
+    assert.equal(out.damage > 0, spikePhase(h2, now).up, `t=${now}`);
+  }
+  const s = setup(5);
+  const saw = placeHazard(s.level, s.c, { type: 'saw', level: 3 }, zero);
+  for (let now = 0; now < 4000; now += 170) {
+    const [blade] = sawBlades(saw, now);
+    const t = setup(5);
+    const h3 = placeHazard(t.level, t.c, { type: 'saw', level: 3 }, zero);
+    const out = stepHazards(t.level, at(t.c, blade.s, blade.lat), createMotion(), 0.001, now);
+    assert.equal(out.damage, 10, `blade hits where drawn at t=${now}`);
+    assert.equal(sawBlades(h3, now).length, 1);
+  }
+  assert.ok(h);
+});

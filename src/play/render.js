@@ -295,6 +295,16 @@ export function createRenderer(canvas) {
     setWayUp(null);
   }
 
+  // How far a block's meshes are below the floor right now (they rise when
+  // built), so decorations laid on its floor can rise with it. null: not drawn.
+  const blockY = (id) => blockMeshes.get(id)?.group.position.y ?? null;
+
+  // Extra torches (hazard decorations) that share the light pool. key groups them for removal.
+  function addTorch(key, x, z) { torchSpots.push({ block: key, x, z }); }
+  function removeTorches(key) {
+    for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === key) torchSpots.splice(k, 1);
+  }
+
   function setMood(next) {
     const torches = { dim: 0.45, dark: 0.15, normal: 1 }[next?.torches] ?? mood.torches;
     const fog = { light: 0.035, normal: 0.06, thick: 0.12 }[next?.fog] ?? mood.fog;
@@ -432,7 +442,7 @@ export function createRenderer(canvas) {
     renderer.setSize(innerWidth, innerHeight);
   }
 
-  return { renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize };
+  return { renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 function disposeGroup(group) {

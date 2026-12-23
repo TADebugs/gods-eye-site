@@ -7,6 +7,8 @@ import {
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
+import { applyDamage, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
+import { createHazardArt } from './hazard-art.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -25,7 +27,7 @@ try {
 }
 const { camera } = gfx;
 
-const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100 };
+const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100, sparedThisLevel: false };
 const run = { level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], best: Number(localStorage.getItem('godseye-best') || 0) };
 const keys = new Set();
 let playing = false;
@@ -59,6 +61,12 @@ function tickUi(now) {
 let forceFork = false; // Covenant: after a seal left no way forward, the next look must build
 let forkCells = null; // { cells } snapshot of the open fork's road cells, for removing enemies after a seal
 let shownWayUp = null; // the level.wayUp the green pad is drawn for
+
+// Traps: rules in hazards.js (level.hazards), their look in hazard-art.js.
+const hazardArt = createHazardArt(gfx.scene, {
+  blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches,
+});
+let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
 
 const enemies = createEnemies(gfx.scene, {
   onDamage(amount) {
@@ -112,12 +120,17 @@ function updateLevelHud() {
 function startLevel(number) {
   levelEpoch.value++;
   gfx.clearWorld();
+  hazardArt.clear();
   enemies.clear();
   pending = [];
+  hazardDebt = 0;
+  player.sparedThisLevel = false; // the Covenant spares you once per level
   forceFork = false;
   forkCells = null;
   shownWayUp = null;
   run.level = createLevel(number);
+  run.level.hazards = [];
+  run.level.hazardMem = undefined;
   run.number = number;
   run.killsLevel = 0;
   run.spawnedThisLevel = 0;
@@ -222,7 +235,7 @@ async function look(now, reason) {
   const unfound = unfoundBlocks(run.level);
   const views = gfx.capture(player, {
     blocks: unfound,
-    objects: enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh),
+    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound)],
   });
   uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
   $('frame-player').src = views.player;
@@ -348,11 +361,12 @@ function onForkBuilt(fork, godFork, earned, now, applied, who) {
   const up = fork.routes.findIndex((r) => level.wayUp?.block === r.roomId);
   fork.wayUpRoute = up >= 0 ? fork.routes[up].id : null;
   fork.hiddenFound = false;
-  fork.routes.forEach((r, k) => { r.hazard = extras[k]?.hazard ?? null; }); // Task 9 draws them
+  fork.routes.forEach((r, k) => { r.hazard = extras[k]?.hazard ?? null; });
+  const trapNotes = fork.routes.map((r, k) => placeRouteTrap(r, k === up));
 
   for (const [k, r] of fork.routes.entries()) {
     const c = blockById(r.corridorId);
-    const tags = [r.hidden && 'hidden', k === up && 'way up', r.hazard?.type].filter(Boolean);
+    const tags = [r.hidden && 'hidden', k === up && 'way up', trapNotes[k]].filter(Boolean);
     applied.push({ summary: `road ${r.id} from ${r.exitId}: corridor ${c.length} + room ${blockById(r.roomId).size}×${blockById(r.roomId).size}${tags.length ? ` (${tags.join(', ')})` : ''}`, ok: true });
   }
   applied.unshift({ summary: `${who} opened fork ${fork.id} (${fork.layout.replace(/_/g, ' ')}) from ${fork.baseBlock}`, ok: true });
@@ -366,6 +380,33 @@ function onForkBuilt(fork, godFork, earned, now, applied, who) {
   }
   fork.routes.forEach((r, k) => spawnWaiting(r, waits[k], now, applied));
   syncWayUp();
+}
+
+// GOD's trap for one road, laid in its corridor. On levels 1-2 the way-up road
+// stays untrapped (the early game is fair). Returns a note for the look log.
+function placeRouteTrap(route, isWayUp) {
+  const want = route.hazard;
+  route.hazardId = null;
+  if (!want?.type) return null;
+  if (isWayUp && run.number <= 2) { route.hazard = null; return `${want.type}: dropped, way up on level ${run.number}`; }
+  const h = placeHazard(run.level, blockById(route.corridorId), { type: want.type, twist: Boolean(want.twist), level: want.level }, Math.random, null);
+  if (!h) return `${want.type}: refused, corridor too short`;
+  route.hazardId = h.id;
+  hazardArt.add(h, null);
+  return h.variant ? `${h.type} (${h.variant})` : h.type;
+}
+
+// Take the traps of removed blocks out of the rules now, and out of the world
+// after delayMs (they stay visible while a sealed road's door slams).
+function removeTrapsIn(blockIds, delayMs = 0) {
+  const level = run.level;
+  const gone = new Set(blockIds);
+  const keep = [];
+  for (const h of level.hazards ?? []) {
+    if (gone.has(h.corridorId)) hazardArt.remove(h.id, delayMs);
+    else keep.push(h);
+  }
+  level.hazards = keep;
 }
 
 // A fork closed: the player walked into a road, or GOD lost patience.
@@ -382,6 +423,7 @@ function settleFork(res, by) {
     gfx.setExitDisguise(sealed.exitId, false, { instant: true });
     gfx.sealExit(level, sealed.exitId, reduced || unseen);
     for (const id of sealed.removedIds) gfx.removeBlock(id, reduced || unseen ? 0 : SLAM_MS);
+    removeTrapsIn(sealed.removedIds, reduced || unseen ? 0 : SLAM_MS);
     if (forkCells) enemies.removeInBlocks(forkCells, sealed.removedIds);
   }
   forkCells = null;
@@ -508,6 +550,7 @@ function executePlan(plan, lookAt = performance.now()) {
       if (safe) {
         player.x = tx;
         player.z = tz;
+        run.level.hazardMem = undefined; // no swept line from where the player was
         applied.push({ summary: `teleported the player to ${block.id}`, ok: true });
       } else applied.push({ summary: `teleport to ${block.id}: refused, enemies too close`, ok: false });
     }
@@ -555,10 +598,6 @@ function updatePlayer(dt, now) {
   }
   const { landed } = stepMotion(motion, dt, now, { frozen });
   if (landed && !reducedQuery.matches) dipStartedAt = now;
-  const dipT = (now - dipStartedAt) / DIP_MS;
-  const dip = dipT >= 0 && dipT < 1 ? DIP_M * Math.sin(Math.PI * dipT) : 0;
-  camera.position.set(player.x, 1.7 + motion.y - dip, player.z);
-  camera.rotation.set(player.pitch, player.yaw, 0);
 
   // Lingering at an unbuilt exit makes GOD look sooner.
   const exits = openExits(run.level);
@@ -572,11 +611,65 @@ function updatePlayer(dt, now) {
   nearExit = close;
 
   tickForks(now);
+  tickHazards(dt, now);
+  if (!playing) return; // a trap killed the player
+
+  const dipT = (now - dipStartedAt) / DIP_MS;
+  const dip = dipT >= 0 && dipT < 1 ? DIP_M * Math.sin(Math.PI * dipT) : 0;
+  camera.position.set(player.x, 1.7 + motion.y - dip, player.z);
+  camera.rotation.set(player.pitch, player.yaw, 0);
 
   if (run.level.wayUp) {
     const wx = run.level.wayUp.i * CELL;
     const wz = run.level.wayUp.j * CELL;
     if (Math.hypot(player.x - wx, player.z - wz) < 1.3) ascend();
+  }
+}
+
+// Traps act on the player only (enemies are immune). Damage is taken once,
+// through applyDamage (the Covenant's once-per-level spare); a push goes
+// through canStand like walking, so it never carries the player through a wall.
+const PUSH_SLICE = 0.25; // metres: a 1 m knockback stops at a wall instead of being refused
+function tickHazards(dt, now) {
+  const level = run.level;
+  const out = stepHazards(level, player, motion, dt, now);
+  hazardDebt += out.damage;
+  const whole = Math.floor(hazardDebt + 1e-6);
+  let spared = false;
+  if (whole > 0) {
+    hazardDebt = Math.max(0, hazardDebt - whole);
+    const before = player.hp;
+    ({ spared } = applyDamage(player, whole));
+    run.damageTaken += before - player.hp;
+    flash($('fx-hurt'));
+    updateHp();
+    if (spared) toast('The Covenant spares you. Once.', false, 2600);
+    if (player.hp <= 0) { die(); return; }
+  }
+  if (out.fell) {
+    // Wake up at the corridor's entrance (or the fork room's door), grounded.
+    const [i, j] = respawnPoint(level, out.fell);
+    rearmTiles(out.fell);
+    player.x = i * CELL;
+    player.z = j * CELL;
+    Object.assign(motion, createMotion());
+    level.hazardMem = undefined;
+    hazardDebt = 0;
+    if (!reducedQuery.matches) flash($('fx-look'));
+    if (!spared) toast('YOU FELL. YOU WAKE WHERE THE ROAD BEGAN.', true, 1800); // the spare's words win
+    return;
+  }
+  const len = Math.hypot(out.push.x, out.push.z);
+  if (len > 0) {
+    const n = Math.ceil(len / PUSH_SLICE);
+    const sx = out.push.x / n;
+    const sz = out.push.z / n;
+    for (let k = 0; k < n; k++) {
+      if (canStand(level, player.x, player.z, player.x + sx, player.z)) player.x += sx;
+      if (canStand(level, player.x, player.z, player.x, player.z + sz)) player.z += sz;
+    }
+    // The rules remember where the player ended up, not where the push began.
+    level.hazardMem = { x: player.x, z: player.z, known: true };
   }
 }
 
@@ -801,6 +894,7 @@ function frame(now) {
     camera.rotation.set(player.pitch, player.yaw + (reduced || run.startedAt ? 0 : now * 0.00005), 0);
   }
   gfx.update(now, player, reduced);
+  hazardArt.update(now, run.level);
   updateMap(now);
   gfx.renderer.render(gfx.scene, camera);
 }
@@ -815,7 +909,7 @@ window.__godseye = {
   look: () => look(performance.now(), 'debug'),
   lookNow: () => (looking ? false : (look(performance.now(), 'debug'), true)),
   // Stand at the centre of a cell.
-  goto(i, j) { player.x = i * CELL; player.z = j * CELL; },
+  goto(i, j) { player.x = i * CELL; player.z = j * CELL; run.level.hazardMem = undefined; },
   // The cell `depth` cells into a road of the open fork (2 commits to it).
   roadCell(routeId, depth = 2) {
     const r = run.level.openFork?.routes.find((x) => x.id === routeId);
@@ -829,4 +923,53 @@ window.__godseye = {
   // Meet the kill quota with no enemies left, so the next look must place the way up.
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
+  hazardArt,
+  // Put a trap in road A's corridor: the open fork's, or a new forced
+  // single road (corridor 5 if it fits) from the player's room.
+  placeTrap: (type, twist = false, lvl = 1) => placeTrapDebug(type, twist, lvl),
+  // Stand one cell before the last placed trap (or the trap with this id), facing it.
+  gotoTrap(id) {
+    const hs = run.level.hazards ?? [];
+    const h = id ? hs.find((x) => x.id === id) : hs[hs.length - 1];
+    if (!h) return null;
+    const { di, dj } = DIRS[h.dir];
+    const [i, j] = [h.cells[0][0] - di, h.cells[0][1] - dj];
+    window.__godseye.goto(i, j);
+    player.yaw = { N: 0, S: Math.PI, E: -Math.PI / 2, W: Math.PI / 2 }[h.dir];
+    player.pitch = -0.25;
+    Object.assign(motion, createMotion());
+    return [i, j];
+  },
 };
+
+function placeTrapDebug(type, twist, lvl) {
+  const level = run.level;
+  const now = performance.now();
+  let fork = level.openFork;
+  if (!fork) {
+    const cell = toCell(player.x, player.z);
+    // The player's room first (repairFork forks from it, or the nearest rooms on foot).
+    const here = blockAt(level, ...cell);
+    const exits = level.blocks.filter((b) => b.kind === 'room').sort((a, b) => (b.id === here) - (a.id === here))
+      .flatMap((b) => b.exits.filter((e) => e.state === 'potential').map((e) => e.id));
+    let p = null;
+    for (const exit of exits) {
+      const q = repairFork(level, cell, { routes: [{ exit, length: 5, room_size: 3 }] });
+      if (q && q.routes[0].length >= 3) { p = q; break; }
+    }
+    fork = p && applyFork(level, { ...p, layout: 'forced', routes: [p.routes[0]] }, { now });
+    if (!fork) { console.warn('placeTrap: no road of 3+ cells fits from here; try from a room with an open wall'); return null; }
+    onForkBuilt(fork, null, false, now, [], 'DEBUG');
+    drawMap(true);
+  }
+  const route = fork.routes[0];
+  const corridor = blockById(route.corridorId);
+  removeTrapsIn([route.corridorId]);
+  route.hazard = { type, twist: Boolean(twist), level: lvl };
+  const h = placeHazard(level, corridor, route.hazard, Math.random, null);
+  if (!h) { console.warn(`placeTrap: refused (${type} on a corridor of ${corridor.length})`); return null; }
+  route.hazardId = h.id;
+  hazardArt.add(h, null);
+  const k = (c) => Math.abs(c[0] - h.entry[0]) + Math.abs(c[1] - h.entry[1]);
+  return { id: h.id, type: h.type, variant: h.variant, lvl: h.lvl, dir: h.dir, entry: h.entry, cells: h.cells, ks: h.cells.map(k), corridor: corridor.id, length: corridor.length, road: route.id };
+}

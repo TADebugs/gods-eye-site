@@ -6,9 +6,11 @@
 // corridor's direction of travel (toward the room); lat is the sideways offset
 // from the corridor's centre line. Cell k spans s in [k*CELL - 1.5, k*CELL + 1.5].
 
-import { CELL, DIRS, toWorld } from './grid.js';
+import { CELL, DIRS, findExit, toWorld } from './grid.js';
 
 export const TYPES = ['lava', 'moving_floor', 'spikes', 'saw', 'dropping_tiles', 'vanishing_wall'];
+// The traps GOD picks from until themes (Task 12) give each theme its own set.
+export const TRAP_SET_DEFAULT = ['spikes', 'saw', 'lava', 'moving_floor', 'dropping_tiles'];
 
 const HALF = CELL / 2;
 const LAVA_DPS = 12;
@@ -105,6 +107,7 @@ const kFirst = (h) => kOf({ entry: { cell: h.entry } }, h.cells[0]);
 const kLast = (h) => kOf({ entry: { cell: h.entry } }, h.cells[h.cells.length - 1]);
 const rangeS = (h) => [kFirst(h) * CELL - HALF, (kLast(h) + 1) * CELL - HALF];
 const triangle = (u) => (u < 1 ? u : 2 - u);
+const secondBladeS = (h, sc) => Math.min(sc + SAW_SECOND_AHEAD, (h.length - 1) * CELL + HALF - 0.5);
 const bladeLat = (phase, ms, offset) => {
   const u = ((((ms / 1000) / SAW_PASS + phase + offset) % 2) + 2) % 2;
   return -HALF + CELL * triangle(u);
@@ -197,11 +200,11 @@ function stepSaw(h, { f, s, lat, ps, plat, dt, now, motion, out }) {
   const [a, b] = rangeS(h);
   const sc = (a + b) / 2;
   const blades = [{ s: sc, offset: 0 }];
-  if (st.second) blades.push({ s: Math.min(sc + SAW_SECOND_AHEAD, (h.length - 1) * CELL + HALF - 0.5), offset: 1 });
+  if (st.second) blades.push({ s: secondBladeS(h, sc), offset: 1 });
 
   if (h.variant === 'second_blade' && !st.second) {
     if (s < sc - 1) st.before = true;
-    if (st.before && s > sc + 1) { st.second = true; blades.push({ s: Math.min(sc + SAW_SECOND_AHEAD, (h.length - 1) * CELL + HALF - 0.5), offset: 1 }); twist(out, h); }
+    if (st.before && s > sc + 1) { st.second = true; blades.push({ s: secondBladeS(h, sc), offset: 1 }); twist(out, h); }
   }
 
   const reachable = h.lvl >= 3 || motion.y < SAW_JUMP_CLEARANCE;
@@ -259,4 +262,86 @@ function stepTiles(h, { s, lat, ps, plat, air, now, out }) {
   out.damage += TILE_DAMAGE;
   out.events.push({ type: 'fell', hazard: h });
   out.fell = h;
+}
+
+// ---- for the renderer: the same clocks and geometry the rules use -----------
+
+// The hazard's stretch along the corridor, in metres of s: [from, to].
+export const hazardSpan = (h) => rangeS(h);
+
+// World position of a point given in the hazard's (s, lat) frame.
+export function hazardToWorld(h, s, lat = 0) {
+  const f = frame(h);
+  return { x: f.ex + f.di * s + f.dj * lat, z: f.ez + f.dj * s + f.di * lat };
+}
+
+// Where the spikes are in their rhythm: u seconds into the 2.4 s cycle; up while u < 1.2.
+export function spikePhase(h, now) {
+  const t = now / 1000 + (h.state.phase ?? 0);
+  const u = t - Math.floor(t / SPIKE_PERIOD) * SPIKE_PERIOD;
+  return { u, up: u < SPIKE_UP, period: SPIKE_PERIOD, upFor: SPIKE_UP };
+}
+
+// The s of each saw track (the twist's second track too, whether or not its blade is out yet).
+export function sawTracks(h) {
+  const [a, b] = rangeS(h);
+  const sc = (a + b) / 2;
+  return h.variant === 'second_blade' ? [sc, secondBladeS(h, sc)] : [sc];
+}
+
+// The blades that are out now, each { s, lat }.
+export function sawBlades(h, now) {
+  const tracks = sawTracks(h);
+  const blades = [{ s: tracks[0], lat: bladeLat(h.state.phase ?? 0, now, 0) }];
+  if (h.state.second) blades.push({ s: tracks[1], lat: bladeLat(h.state.phase ?? 0, now, 1) });
+  return blades;
+}
+
+// ---- after a fall -------------------------------------------------------------
+
+// The tiles come back once the player has fallen, so the road can be tried
+// again (the twist's missing tile stays missing; it is a jumpable 1.5 m gap).
+export function rearmTiles(h) {
+  const st = h?.state;
+  if (!st?.tiles) return;
+  st.tiles.forEach((t, k) => { t.touchedAt = null; t.fallen = k === st.missing; });
+  st.latched = false;
+  st.prevAir = false;
+}
+
+const ckey = (c) => `${c[0]},${c[1]}`;
+
+// Where the player wakes after falling: the corridor's entrance if its road was
+// chosen, the fork room's cell inside the road's door while the fork is open.
+// Never a cell outside level.cells (a sealed road's blocks are gone from it)
+// and never a hazard cell; otherwise the nearest standable cell.
+export function respawnPoint(level, hazard) {
+  const trapped = new Set((level.hazards ?? []).filter((h) => h.type !== 'vanishing_wall').flatMap((h) => h.cells.map(ckey)));
+  const ok = (cell, blockId) => Boolean(cell) && level.cells.get(ckey(cell)) === blockId && !trapped.has(ckey(cell));
+  let fork = null;
+  let route = null;
+  for (const f of level.forks ?? []) {
+    const r = f.routes.find((x) => x.corridorId === hazard.corridorId);
+    if (r) { fork = f; route = r; }
+  }
+  let cell = null;
+  if (!route || (fork.state !== 'open' && fork.chosen === route.id)) {
+    if (ok(hazard.entry, hazard.corridorId)) cell = hazard.entry;
+  } else if (fork.state === 'open') {
+    const door = findExit(level, route.exitId);
+    if (door && ok(door.exit.cell, door.block.id)) cell = door.exit.cell;
+  }
+  if (cell) return [cell[0], cell[1]];
+
+  // Fallback: the nearest cell of the level to the corridor's entrance.
+  const [ei, ej] = hazard.entry ?? [0, 0];
+  let best = null;
+  let bestD = Infinity;
+  for (const k of level.cells.keys()) {
+    if (trapped.has(k)) continue;
+    const [i, j] = k.split(',').map(Number);
+    const d = (i - ei) ** 2 + (j - ej) ** 2;
+    if (d < bestD) { bestD = d; best = [i, j]; }
+  }
+  return best ?? [0, 0];
 }

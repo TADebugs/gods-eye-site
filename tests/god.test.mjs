@@ -137,3 +137,61 @@ test('waiting enemies and spawns together respect the alive limits', () => {
     }
   }
 });
+
+// ---- Task 9: the stand-in's traps -----------------------------------------
+import { TRAP_SET_DEFAULT } from '../src/play/hazards.js';
+
+const hazardsOf = (plan) => (plan.fork?.routes ?? []).filter((r) => r.hazard);
+
+test('the stand-in puts at most one trap per road, from the trap set, with a sane twist and level', () => {
+  const level = sample();
+  for (let lvl = 1; lvl <= 12; lvl++) {
+    for (let seed = 1; seed <= 30; seed++) {
+      const plan = standIn(stateAt(level, toCell(0, 0), { level: lvl }), mulberry32(seed));
+      for (const r of plan.fork?.routes ?? []) {
+        if (!r.hazard) { assert.equal(r.hazard, null); continue; }
+        assert.ok(!Array.isArray(r.hazard), 'one hazard, not a list');
+        assert.ok(TRAP_SET_DEFAULT.includes(r.hazard.type), r.hazard.type);
+        assert.equal(typeof r.hazard.twist, 'boolean');
+        assert.equal(r.hazard.level, Math.min(3, 1 + Math.floor((lvl - 1) / 4)));
+      }
+    }
+  }
+});
+
+test('below level 5 at most one road is trapped; from level 5 both roads may be', () => {
+  const level = sample();
+  let both = 0;
+  let any = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    for (let lvl = 1; lvl <= 4; lvl++) {
+      const n = hazardsOf(standIn(stateAt(level, toCell(0, 0), { level: lvl }), mulberry32(seed))).length;
+      assert.ok(n <= 1, `level ${lvl} seed ${seed}: ${n} trapped roads`);
+      any += n;
+    }
+    const plan = standIn(stateAt(level, toCell(0, 0), { level: 6 }), mulberry32(seed));
+    if (plan.fork?.routes.length === 2 && hazardsOf(plan).length === 2) both++;
+  }
+  assert.ok(any > 0, 'traps do appear early');
+  assert.ok(both > 0, 'on later levels both roads can be trapped');
+});
+
+test('the twist is a coin flip: both outcomes happen', () => {
+  const level = sample();
+  const twists = new Set();
+  for (let seed = 1; seed <= 60; seed++) {
+    for (const r of hazardsOf(standIn(stateAt(level, toCell(0, 0), { level: 6 }), mulberry32(seed)))) twists.add(r.hazard.twist);
+  }
+  assert.deepEqual([...twists].sort(), [false, true]);
+});
+
+test('on levels 1-2 the way-up road is never trapped', () => {
+  const level = sample();
+  for (const lvl of [1, 2]) {
+    for (let seed = 1; seed <= 60; seed++) {
+      const state = stateAt(level, toCell(0, 0), { level: lvl, covenant: { must_open_way_up: true, kills_needed: 3, level_cleared: true }, way_up: null });
+      const plan = standIn(state, mulberry32(seed));
+      for (const r of plan.fork?.routes ?? []) if (r.way_up) assert.equal(r.hazard, null);
+    }
+  }
+});
