@@ -154,7 +154,7 @@ export function buildRoute(level, exitId, corridorLength, roomSize) {
   const found = findExit(level, exitId);
   if (!found || found.exit.state !== 'potential') return { ok: false, note: `no open exit ${exitId}` };
   const { block: from, exit } = found;
-  const length = clampInt(corridorLength, 2, 7, 3);
+  const length = clampInt(corridorLength, 2, 5, 3);
   const size = clampInt(roomSize, 3, 5, 4);
   const { di, dj } = DIRS[exit.dir];
   const n = [exit.cell[0] + di, exit.cell[1] + dj];
@@ -163,7 +163,14 @@ export function buildRoute(level, exitId, corridorLength, roomSize) {
   const horizontal = di !== 0;
   const c0 = [Math.min(n[0], end[0]), Math.min(n[1], end[1])];
   if (!rectFree(level, c0[0], c0[1], horizontal ? length : 1, horizontal ? 1 : length)) return { ok: false, note: `no room for a corridor at ${exitId}` };
-  const [i0, j0] = roomRect(rn, exit.dir, size);
+  let [i0, j0] = roomRect(rn, exit.dir, size);
+  const side = /\.([LR])$/.exec(exit.id)?.[1];
+  if (side) {
+    // Split-wall routes: the room reaches away from its sibling, its near edge in line with the corridor.
+    const [si, sj] = SPLIT[exit.dir][side === 'L' ? 0 : 1];
+    if (horizontal) j0 = sj < 0 ? rn[1] - size + 1 : rn[1];
+    else i0 = si < 0 ? rn[0] - size + 1 : rn[0];
+  }
   if (!rectFree(level, i0, j0, size, size)) return { ok: false, note: `no room for a room at the end of ${exitId}` };
   const corridor = addCorridor(level, n, exit.dir, length, false);
   connect(level, from, exit, corridor, n);

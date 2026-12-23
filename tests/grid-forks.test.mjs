@@ -77,8 +77,8 @@ test('buildRoute builds corridor then room, connected', () => {
 test('two routes from L and R run parallel without overlapping', () => {
   const level = createLevel(1);
   const [l, r] = splitWall(level, 'B1', 'N');
-  const a = buildRoute(level, l.id, 2, 3);
-  const b = buildRoute(level, r.id, 5, 3);
+  const a = buildRoute(level, l.id, 3, 3);
+  const b = buildRoute(level, r.id, 3, 3);
   assert.equal(a.ok, true);
   assert.equal(b.ok, true);
   const seen = new Set();
@@ -92,39 +92,24 @@ test('two routes from L and R run parallel without overlapping', () => {
   assert.equal(isOpen(level, [-1, -2], [1, -2]), false);
 });
 
-test('second route sees the first route claimed cells and fails cleanly', () => {
-  const level = createLevel(1);
-  const [l, r] = splitWall(level, 'B1', 'N');
-  assert.equal(buildRoute(level, l.id, 3, 3).ok, true);
-  const before = snapshot(level);
-  const res = buildRoute(level, r.id, 3, 3); // size-3 rooms two cells apart overlap
-  assert.equal(res.ok, false);
-  assert.ok(res.note);
-  assert.equal(snapshot(level), before);
-});
-
 test('buildRoute that cannot fit the room claims nothing', () => {
   const level = createLevel(1);
-  const before = snapshot(level);
-  const count = level.cells.size;
-  const nextId = level.nextId;
-  const res = buildRoute(level, 'B1.N', 5, 5); // N limit is 40; block the room spot instead
-  assert.equal(res.ok, true);
-  removeBlocks(level, [res.corridor.id, res.room.id]);
-  assert.equal(snapshot(level), before);
-  // Now obstruct: put a room where the target room would go
   const [l, r] = splitWall(level, 'B1', 'N');
-  buildRoute(level, l.id, 2, 5);
-  const cells = level.cells.size;
-  const open = level.open.size;
-  const blocks = level.blocks.length;
-  const bad = buildRoute(level, r.id, 2, 5);
+  assert.equal(buildRoute(level, l.id, 3, 5).ok, true);
+  level.cells.set('3,-6', 'X'); // something already stands where the R room must go
+  const before = snapshot(level);
+  const nextId = level.nextId;
+  const bad = buildRoute(level, r.id, 3, 5);
   assert.equal(bad.ok, false);
-  assert.equal(level.cells.size, cells);
-  assert.equal(level.open.size, open);
-  assert.equal(level.blocks.length, blocks);
+  assert.ok(bad.note);
+  assert.equal(snapshot(level), before);
+  assert.equal(level.nextId, nextId);
   assert.equal(findExit(level, r.id).exit.state, 'potential');
-  assert.ok(count > 0 && nextId > 0);
+});
+
+test('buildRoute clamps the corridor to 2-5 cells', () => {
+  const level = createLevel(1);
+  assert.equal(buildRoute(level, 'B1.N', 9, 3).corridor.length, 5);
 });
 
 test('buildRoute rejects bad exits, and corridors that do not fit', () => {
