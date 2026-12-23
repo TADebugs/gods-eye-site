@@ -230,3 +230,30 @@ test('clearing the level mid-reveal lets go of the player too', () => {
   en.clear();
   assert.equal(en.frozen(now()), false);
 });
+
+test('a reveal waits while the game says it is unsafe (mid-jump, on a trap), then starts', () => {
+  const level = createLevel(1);
+  applyBuild(level, { op: 'corridor', exit: 'B1.E', length: 4 }, null);
+  let safe = false;
+  const held = [];
+  const en = createEnemies(new THREE.Scene(), {
+    onDamage() {}, onKill() {}, onSummon() {}, onHeal() {}, onFreeze: (s) => held.push(s),
+    isFirstReveal: () => true, onReveal() {}, onRevealed() {}, canReveal: () => safe,
+  });
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 1.7, 0);
+  camera.rotation.set(0, Math.PI, 0);
+  camera.updateMatrixWorld();
+  const player = { x: 0, z: 0, hp: 100 };
+  const red = en.spawn('red', [0, -1], 0);
+  let now = 0;
+  for (let f = 0; f < 60; f++) { now += 1000 / 60; en.update(1 / 60, now, level, player, camera, true); }
+  assert.equal(red.reveal.phase, 'hidden', 'started while unsafe');
+  assert.equal(en.frozen(now), false, 'held while unsafe');
+  assert.equal(en.lookLock(), null);
+  safe = true;
+  now += 1000 / 60;
+  en.update(1 / 60, now, level, player, camera, true);
+  assert.equal(red.reveal.phase, 'revealing');
+  assert.ok(en.frozen(now), 'the first reveal holds from its start once safe');
+});

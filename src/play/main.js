@@ -8,7 +8,7 @@ import { createEnemies, RULES } from './enemies.js';
 import { loadModels, whiten } from './models.js';
 import { askGod, BREAKER_START, CADENCE, liveOutcome, nextLiveAllowed, planClock } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
-import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, shiftHazards, stepHazards } from './hazards.js';
+import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, revealSafe, shiftHazards, stepHazards } from './hazards.js';
 import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
@@ -158,6 +158,7 @@ const enemies = createEnemies(gfx.scene, {
   // The flag is set when the hands are down (onRevealed), so a forced reveal cut
   // short (its angel sealed away mid-reveal) leaves the next one forced.
   isFirstReveal: () => !run.redRevealed,
+  canReveal: () => !falling && revealSafe(run.level, toCell(player.x, player.z), motion.y),
   onReveal(enemy, { forced }) {
     logEvent({ type: 'red_revealed', room: blockAt(run.level, ...toCell(enemy.x, enemy.z)), forced });
   },

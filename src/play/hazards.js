@@ -356,6 +356,18 @@ export function rearmTiles(h) {
 
 const ckey = (c) => `${c[0]},${c[1]}`;
 
+// A red angel's reveal never starts while the player is in the air or on a
+// trap's cell: its freeze (and the first reveal's hold) would leave them
+// landing in lava or standing on spikes for 3 s through no choice of theirs.
+// The reveal waits for the next safe frame instead. (A vanishing wall is a
+// fake doorway, not a trap underfoot.)
+export const REVEAL_AIR_M = 0.05;
+export function revealSafe(level, cell, motionY) {
+  if (motionY > REVEAL_AIR_M) return false;
+  const k = ckey(cell);
+  return !(level.hazards ?? []).some((h) => h.type !== 'vanishing_wall' && h.cells.some((c) => ckey(c) === k));
+}
+
 // Where the player wakes after falling: the corridor's entrance if its road was
 // chosen, the fork room's cell inside the road's door while the fork is open.
 // Never a cell outside level.cells (a sealed road's blocks are gone from it)

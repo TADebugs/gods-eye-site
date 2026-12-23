@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLevel, buildRoute, toWorld, CELL, DIRS } from '../src/play/grid.js';
 import { createMotion, queueJump, stepMotion } from '../src/play/player.js';
-import { placeHazard, stepHazards, applyDamage, shiftHazards } from '../src/play/hazards.js';
+import { placeHazard, stepHazards, applyDamage, shiftHazards, revealSafe } from '../src/play/hazards.js';
 
 const WALK = 4.4;
 const zero = () => 0;
@@ -573,4 +573,18 @@ test('a pause during the 0.4 s dropping-tile warning: the tile waits out the res
   assert.ok(!has(out.events, 'fell'), 'the tile fell on the first frame after the pause');
   out = stepHazards(level, on, createMotion(), 0.05, 10550);
   assert.ok(has(out.events, 'fell'), 'it should still fall once the warning is over');
+});
+
+test('revealSafe: no red reveal starts mid-jump or on a trap cell', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'lava', level: 1 }, zero);
+  assert.ok(h);
+  level.hazards = [h];
+  const onTrap = h.cells[0];
+  assert.equal(revealSafe(level, onTrap, 0), false, 'on a lava cell');
+  assert.equal(revealSafe(level, c.entry.cell, 0.3), false, 'mid-jump');
+  assert.equal(revealSafe(level, c.entry.cell, 0.05), true, 'on the ground beside it');
+  assert.equal(revealSafe(level, [0, 0], 0), true, 'in the room');
+  level.hazards = [{ ...h, type: 'vanishing_wall' }];
+  assert.equal(revealSafe(level, onTrap, 0), true, 'a fake doorway is not underfoot');
 });

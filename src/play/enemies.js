@@ -600,7 +600,8 @@ export function createEnemies(scene, hooks) {
       const disguise = enemy.reveal && enemy.reveal.phase !== 'revealed' ? enemy.reveal : null;
       const rv = disguise && stepReveal(disguise, {
         now, waiting: false, first: disguise.phase === 'hidden' && (hooks.isFirstReveal?.() ?? false),
-        sees: disguise.phase === 'hidden' && angelSees(enemy, level, player),
+        // hooks.canReveal: not while the player is mid-jump or on a trap (hazards.js revealSafe).
+        sees: disguise.phase === 'hidden' && (hooks.canReveal?.() ?? true) && angelSees(enemy, level, player),
       });
       if (rv) {
         enemy.reveal = rv.state;
