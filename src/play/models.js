@@ -5,7 +5,7 @@ import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 const FILES = {
   fox: '/assets/models/fox.glb', // Khronos Fox: model CC0 (PixelMannen), rig/animation CC-BY 4.0 (tomkranis)
-  angel: '/assets/models/angel.glb', // optional (Task 17)
+  angel: '/assets/models/angel.glb', // built in Blender for this site (tools/build_angel.py)
 };
 
 export async function loadModels(files = FILES) {
@@ -53,14 +53,15 @@ export function fitModel(root, height, { faceBack = true } = {}) {
 export function whiten(model) {
   model.scene.traverse((o) => {
     if (!o.isMesh) return;
-    const m = o.material;
-    if (m.userData.whitened) return;
-    m.userData.whitened = true;
-    m.onBeforeCompile = (sh) => {
-      sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-        float fl = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        diffuseColor.rgb = mix(vec3(fl), diffuseColor.rgb, 0.12) * vec3(1.55, 1.55, 1.6);`);
-    };
-    m.needsUpdate = true;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m || m.userData.whitened) continue;
+      m.userData.whitened = true;
+      m.onBeforeCompile = (sh) => {
+        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+          float fl = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+          diffuseColor.rgb = mix(vec3(fl), diffuseColor.rgb, 0.12) * vec3(1.55, 1.55, 1.6);`);
+      };
+      m.needsUpdate = true;
+    }
   });
 }

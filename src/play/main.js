@@ -15,6 +15,7 @@ import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './l
 import { applySeal, BOOBY_TYPES, boobiesNearWayUp, boobyCountFor, GOD_GLOATS, placeBooby, removeBoobiesIn, stepBooby } from './booby.js';
 import { createBoobyArt } from './booby-art.js';
 import { readQuality, stepQuality } from './quality.js';
+import { createClaws } from './claws.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -37,7 +38,7 @@ try {
 const { camera } = gfx;
 
 const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100, sparedThisLevel: false };
-const run = { boobySeen: new Set(), level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], best: Number(localStorage.getItem('godseye-best') || 0) };
+const run = { boobySeen: new Set(), level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], redRevealed: false, best: Number(localStorage.getItem('godseye-best') || 0) };
 const keys = new Set();
 let playing = false;
 let looking = false;
@@ -98,11 +99,15 @@ let falling = null; // { at, x, z, cell: [i, j], hx, hz } while dropping through
 let fling = null; // { x, z, left } metres of a spring's throw still to travel
 let shakeUntil = 0; // a ceiling slab landing shakes the camera
 
+// Angel hits rake the screen and blur the view (claws.js).
+const claws = createClaws($('fx-claws'), $('view'), { reduced: () => reducedQuery.matches });
+
 const enemies = createEnemies(gfx.scene, {
   // Angels and the fox walk round the corner props as the player does.
   canPass: (level, x0, z0, x, z, r) => clearOfProps(level, x0, z0, x, z, r),
-  onDamage(amount) {
+  onDamage(amount, enemy) {
     if (!playing) return;
+    if (enemy && enemy.type !== 'fox') claws.hit(enemy.type, performance.now());
     player.hp = Math.max(0, player.hp - amount);
     run.damageTaken += amount;
     flash($('fx-hurt'));
@@ -121,6 +126,13 @@ const enemies = createEnemies(gfx.scene, {
     const room = blockAt(run.level, ...toCell(enemy.x, enemy.z));
     if (enemy.type === 'fox') logEvent({ type: 'fox_woke', room });
     else logEvent({ type: 'ambush_woke', enemy: enemy.type, room });
+  },
+  // A disguised red angel saw the player and lowers its hands. Only the run's
+  // first reveal is forced (player held, camera on its face); run state, not storage.
+  isFirstReveal: () => !run.redRevealed,
+  onReveal(enemy, { forced }) {
+    run.redRevealed = true;
+    logEvent({ type: 'red_revealed', room: blockAt(run.level, ...toCell(enemy.x, enemy.z)), forced });
   },
   onSummon(fox) {
     toast('THE FOX ESCAPED. IT CALLED AN ANGEL.', true, 2000);
@@ -169,6 +181,7 @@ function startLevel(number) {
   uiTimers.delete('fall-dark');
   $('fx-look').classList.remove('on');
   enemies.clear();
+  claws.clear();
   pending = [];
   hazardDebt = 0;
   player.sparedThisLevel = false; // the Covenant spares you once per level
@@ -207,7 +220,7 @@ function startLevel(number) {
 }
 
 function startRun() {
-  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now(), boobySeen: new Set() });
+  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now(), boobySeen: new Set(), redRevealed: false });
   eventLog = createEventLog();
   quipper = createQuipper();
   lastLookT = 0;
@@ -223,6 +236,7 @@ function startRun() {
 
 function die() {
   playing = false;
+  claws.clear();
   keys.clear();
   run.best = Math.max(run.best, run.highest);
   localStorage.setItem('godseye-best', String(run.best));
@@ -708,6 +722,8 @@ function clearOfProps(level, x0, z0, x, z, r = 0.35) {
 }
 const canWalk = (level, x0, z0, x, z) => canStand(level, x0, z0, x, z) && clearOfProps(level, x0, z0, x, z);
 
+const LOCK_EASE_MS = 300;
+let lockFrom = null; // { at, yaw, pitch } where the view was when a forced reveal took it
 function updatePlayer(dt, now) {
   if (falling) { tickFall(now); return; }
   const frozen = enemies.frozen(now);
@@ -750,6 +766,23 @@ function updatePlayer(dt, now) {
   if (!playing) return; // a trap killed the player
   tickBooby(dt, now);
   if (!playing || falling) return; // a booby trap killed the player, or opened under them
+
+  // The run's first red reveal holds the view on the angel's face: a 0.3 s
+  // smoothstep from where the player was looking (timed from the reveal's
+  // start, so a slow frame can't leave it short), then locked until the hands
+  // are down. The player is frozen meanwhile, so nothing fights it.
+  const lock = enemies.lookLock();
+  if (lock) {
+    if (lockFrom?.at !== lock.at) lockFrom = { at: lock.at, yaw: player.yaw, pitch: player.pitch };
+    const dx = lock.x - player.x;
+    const dz = lock.z - player.z;
+    const yaw = Math.atan2(-dx, -dz);
+    const pitch = THREE.MathUtils.clamp(Math.atan2(lock.y - (1.7 + motion.y), Math.hypot(dx, dz)), -0.8, 0.8);
+    const t = reducedQuery.matches ? 1 : Math.min(1, Math.max(0, (now - lock.at) / LOCK_EASE_MS));
+    const k = t * t * (3 - 2 * t);
+    player.yaw = lockFrom.yaw + Math.atan2(Math.sin(yaw - lockFrom.yaw), Math.cos(yaw - lockFrom.yaw)) * k;
+    player.pitch = lockFrom.pitch + (pitch - lockFrom.pitch) * k;
+  } else lockFrom = null;
 
   const dipT = (now - dipStartedAt) / DIP_MS;
   const dip = dipT >= 0 && dipT < 1 ? DIP_M * Math.sin(Math.PI * dipT) : 0;
@@ -947,6 +980,7 @@ function endFall() {
   camera.rotation.set(player.pitch, player.yaw, 0);
   uiTimers.delete('fall-dark');
   uiAfter('fall-dark', 180, () => $('fx-look').classList.remove('on'));
+  claws.clear();
   if (!f.spared) toast('THE FLOOR OPENED. YOU WAKE BY THE DOOR.', true, 2000);
 }
 
@@ -1150,7 +1184,7 @@ const keyMap = { w: 'forward', arrowup: 'forward', s: 'backward', arrowdown: 'ba
 addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === ' ' && playing) { e.preventDefault(); if (!e.repeat) queueJump(motion, performance.now()); return; }
-  if (k === 'f' && playing) { if (!e.repeat) strike(); return; }
+  if ((k === 'enter' || k === 'f') && playing) { e.preventDefault(); if (!e.repeat) strike(); return; }
   if (k === 'm') { document.querySelector('.minimap').classList.toggle('big'); return; }
   const move = keyMap[k];
   if (move && playing) { e.preventDefault(); keys.add(move); }
@@ -1267,15 +1301,19 @@ function frame(now) {
   hazardArt.update(now, run.level);
   boobyArt.update(now, run.level, run.boobySeen);
   updateMap(now);
+  claws.update(now);
   sampleFrame(now, dtMs);
   gfx.render();
 }
 requestAnimationFrame(frame);
 $('begin').disabled = false;
 
-// Debug hook for automated checks.
-loadModels().then((m) => { if (m.fox) whiten(m.fox); enemies.setModels(m); });
+// glTF characters (fox, angel); procedural meshes stand in until they load.
+loadModels()
+  .then((m) => { if (m.fox) whiten(m.fox); enemies.setModels(m); })
+  .catch((err) => console.warn('models failed to load; keeping procedural enemies', err));
 
+// Debug hook for automated checks.
 window.__godseye = {
   run, player, motion, enemies,
   get level() { return run.level; },
@@ -1294,9 +1332,12 @@ window.__godseye = {
   },
   // Make the open fork 25 s old so GOD seals one road on the next frame.
   hurryHesitation() { if (run.level.openFork) run.level.openFork.openedAt -= HESITATION_MS; },
-  // Meet the kill quota with no enemies left, so the next look must place the way up.
-  // Debug: a fox three cells from the player.
+  // Debug: a fox two cells east of the player.
   spawnFox() { const c = toCell(player.x, player.z); return enemies.spawn('fox', [c[0] + 2, c[1]], performance.now()); },
+  // Debug: an angel two cells east of the player (red if `red`, disguised unless `revealed`); `waitIn` a block id makes it a waiting statue.
+  spawnAngel(red = false, { waitIn = null, revealed = false, cell = null } = {}) { const c = toCell(player.x, player.z); return enemies.spawn(red ? 'red' : 'white', cell ?? [c[0] + 2, c[1]], performance.now(), { waitIn, revealed }); },
+  claws, // claws.hit('white' | 'red', performance.now())
+  // Meet the kill quota with no enemies left, so the next look must place the way up.
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
   hazardArt,

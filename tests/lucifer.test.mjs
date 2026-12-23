@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEventLog, habits, createQuipper, STAND_IN_QUIPS, CRACK_LINES, crackFor } from '../src/play/lucifer.js';
 
-const KEYS = ['took_road', 'burned', 'fell', 'cut', 'spiked', 'frozen', 'hesitating', 'ambushed', 'wrong_wall'];
+const KEYS = ['took_road', 'burned', 'fell', 'cut', 'spiked', 'frozen', 'hesitating', 'ambushed', 'wrong_wall', 'revealed'];
 const BAD = ['fuck', 'shit', 'damn', 'hell', 'bitch', 'ass', 'crap', 'bastard'];
 
 test('event log pushes, filters since t and returns all', () => {
@@ -149,6 +149,7 @@ test('quipKeyFor maps game events to quip keys', () => {
     [{ type: 'frozen' }, 'frozen'],
     [{ type: 'hesitated' }, 'hesitating'],
     [{ type: 'ambush_woke' }, 'ambushed'],
+    [{ type: 'red_revealed' }, 'revealed'],
     [{ type: 'wrong_wall' }, 'wrong_wall'],
     [{ type: 'jumped_over' }, null],
     [{ type: 'jumped_early' }, null],

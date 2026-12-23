@@ -1,0 +1,83 @@
+// Claw marks across the screen and blurred vision when an angel hits you
+// (DOM/SVG over the canvas, not WebGL). White angel: black slashes, 1.5 s.
+// Red angel: bigger red slashes with black cores and edges, 2.2 s. Fades and
+// the blur are driven from the frame loop (update), so they still run when
+// reduced motion turns CSS animation off; reduced motion halves the blur.
+const SVG = 'http://www.w3.org/2000/svg';
+export const CLAW = {
+  white: { slashes: [3, 4], lifeMs: 1500, blurPx: 4, size: 46, fill: '#060606', edge: null, core: null },
+  red: { slashes: [4, 4], lifeMs: 2200, blurPx: 6, size: 62, fill: '#9a0a14', edge: '#050505', core: '#050505' },
+};
+const MAX_SETS = 3;
+const BLUR_MS = 1000;
+
+// A tapered, slightly bowed slash across a 100x100 box: a lens between two curves.
+function slashPath(y, w, bow, drop) {
+  return `M8,${y} Q50,${y - w - bow} 92,${y + drop} Q50,${y + w - bow} 8,${y} Z`;
+}
+
+export function createClaws(layer, canvas, { reduced = () => false, random = Math.random } = {}) {
+  let sets = [];
+  let blur = null; // { at, px }
+
+  function hit(kind, now) {
+    const k = CLAW[kind] ?? CLAW.white;
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 100 100');
+    svg.setAttribute('class', `claw claw-${kind}`);
+    const x = 22 + random() * 56;
+    const y = 24 + random() * 52;
+    const angle = -70 + random() * 140;
+    Object.assign(svg.style, {
+      left: `${x}%`, top: `${y}%`, width: `${k.size}vmin`, height: `${k.size}vmin`,
+      transform: `translate(-50%, -50%) rotate(${angle.toFixed(1)}deg)`,
+    });
+    const n = k.slashes[0] + Math.floor(random() * (k.slashes[1] - k.slashes[0] + 1));
+    const gap = 62 / n;
+    for (let s = 0; s < n; s++) {
+      const yy = 20 + gap * (s + 0.5) + (random() - 0.5) * 4;
+      const w = (kind === 'red' ? 4.2 : 3) + random() * 1.4;
+      const bow = 4 + random() * 5;
+      const drop = (random() - 0.5) * 10;
+      const outer = document.createElementNS(SVG, 'path');
+      outer.setAttribute('d', slashPath(yy, w, bow, drop));
+      outer.setAttribute('fill', k.fill);
+      if (k.edge) { outer.setAttribute('stroke', k.edge); outer.setAttribute('stroke-width', '1.1'); }
+      svg.append(outer);
+      if (k.core) {
+        const core = document.createElementNS(SVG, 'path');
+        core.setAttribute('d', slashPath(yy, w * 0.35, bow, drop));
+        core.setAttribute('fill', k.core);
+        svg.append(core);
+      }
+    }
+    layer.append(svg);
+    sets.push({ el: svg, at: now, life: k.lifeMs });
+    while (sets.length > MAX_SETS) sets.shift().el.remove(); // the oldest goes
+    blur = { at: now, px: k.blurPx * (reduced() ? 0.5 : 1) };
+    update(now);
+  }
+
+  function update(now) {
+    sets = sets.filter((s) => {
+      const t = (now - s.at) / s.life;
+      if (t >= 1) { s.el.remove(); return false; }
+      s.el.style.opacity = String(t < 0.6 ? 1 : 1 - (t - 0.6) / 0.4);
+      return true;
+    });
+    if (!blur) return;
+    const t = (now - blur.at) / BLUR_MS;
+    if (t >= 1) { canvas.style.filter = ''; blur = null; return; }
+    const px = blur.px * (1 - t) * (1 - t); // eases back to sharp
+    canvas.style.filter = `blur(${px.toFixed(2)}px)`;
+  }
+
+  function clear() {
+    for (const s of sets) s.el.remove();
+    sets = [];
+    blur = null;
+    canvas.style.filter = '';
+  }
+
+  return { hit, update, clear, get count() { return sets.length; } };
+}

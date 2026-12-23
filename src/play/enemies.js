@@ -13,6 +13,7 @@ export const RULES = {
 
 // A tall, faceless, hooded statue with fanned feather wings. White angels
 // weep into their hands; the red angel's hands are down and its eyes burn.
+// This procedural angel is the fallback until (or unless) angel.glb loads.
 function featherGeometry() {
   const s = new THREE.Shape();
   s.moveTo(-0.05, 0);
@@ -38,9 +39,34 @@ function robeGeometry() {
   return geo;
 }
 
-function angelMesh(red) {
+// The disguised red angel's light and colours bleed from white to red over
+// the reveal (k = 0 white, 1 red). Shared by the model and the fallback.
+const GLOW = {
+  white: { color: new THREE.Color(0xfff1d0), intensity: 2.2, distance: 4 },
+  red: { color: new THREE.Color(0xff2a2a), intensity: 3, distance: 6 },
+};
+function angelGlow(red, pos) {
+  const p = red ? GLOW.red : GLOW.white;
+  const glow = new THREE.PointLight(p.color.getHex(), p.intensity, p.distance, 2);
+  glow.position.set(...(red ? pos.red : pos.white));
+  return glow;
+}
+function lerpGlow(glow, pos, k) {
+  glow.color.lerpColors(GLOW.white.color, GLOW.red.color, k);
+  glow.intensity = THREE.MathUtils.lerp(GLOW.white.intensity, GLOW.red.intensity, k);
+  glow.distance = THREE.MathUtils.lerp(GLOW.white.distance, GLOW.red.distance, k);
+  glow.position.lerpVectors(new THREE.Vector3(...pos.white), new THREE.Vector3(...pos.red), k);
+}
+const lerpHex = (target, a, b, k) => target.setHex(a).lerp(new THREE.Color(b), k);
+
+// look: 'white', 'red', or 'disguised' (a red angel that looks white until
+// userData.reveal(k) runs it to red; reveal(1) leaves it fully red).
+function angelMesh(look) {
+  const red = look === 'red';
   const g = new THREE.Group();
-  const robeMat = new THREE.MeshStandardMaterial({ color: red ? 0x7a0a12 : 0xa6a49d, emissive: red ? 0x220003 : 0x101112, roughness: 0.92 });
+  const C = { robe: [0xa6a49d, 0x7a0a12], robeE: [0x101112, 0x220003], feather: [0x9b9a94, 0x3d070b], featherE: [0x0a0a0b, 0x120002], eye: [0x020202, 0xff3a22] };
+  const at = (pair) => (red ? pair[1] : pair[0]);
+  const robeMat = new THREE.MeshStandardMaterial({ color: at(C.robe), emissive: at(C.robeE), roughness: 0.92 });
   const shadow = new THREE.MeshBasicMaterial({ color: 0x020202 });
   const robe = new THREE.Mesh(robeGeometry(), robeMat);
   const hoodMat = robeMat.clone();
@@ -54,24 +80,29 @@ function angelMesh(red) {
   g.add(robe, hood, face);
 
   // Arms: white angels cover their face, the red angel stares.
+  const POSE = {
+    white: (side) => ({ arm: [[side * 0.19, 1.68, -0.18], [-1.0, 0, side * -0.5]], hand: [[side * 0.065, 1.95, -0.3], [0.95, 1.5, 0.55]] }),
+    red: (side) => ({ arm: [[side * 0.36, 1.32, -0.02], [0, 0, side * 0.12]], hand: [[side * 0.4, 0.98, -0.04], [1, 1, 1]] }),
+  };
+  const arms = [];
+  const posed = (arm, hand, side, k) => {
+    const w = POSE.white(side), r = POSE.red(side);
+    const L = THREE.MathUtils.lerp;
+    arm.position.set(...w.arm[0].map((v, i) => L(v, r.arm[0][i], k)));
+    arm.rotation.set(...w.arm[1].map((v, i) => L(v, r.arm[1][i], k)));
+    hand.position.set(...w.hand[0].map((v, i) => L(v, r.hand[0][i], k)));
+    hand.scale.set(...w.hand[1].map((v, i) => L(v, r.hand[1][i], k)));
+  };
   for (const side of [-1, 1]) {
     const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.62, 4, 8), robeMat);
     const hand = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), robeMat);
-    if (red) {
-      arm.position.set(side * 0.36, 1.32, -0.02);
-      arm.rotation.z = side * 0.12;
-      hand.position.set(side * 0.4, 0.98, -0.04);
-    } else {
-      arm.position.set(side * 0.19, 1.68, -0.18);
-      arm.rotation.set(-1.0, 0, side * -0.5);
-      hand.scale.set(0.95, 1.5, 0.55);
-      hand.position.set(side * 0.065, 1.95, -0.3);
-    }
+    posed(arm, hand, side, red ? 1 : 0);
     g.add(arm, hand);
+    arms.push([arm, hand, side]);
   }
 
   // Wings: a fan of long feathers on each side.
-  const featherMat = new THREE.MeshStandardMaterial({ color: red ? 0x3d070b : 0x9b9a94, emissive: red ? 0x120002 : 0x0a0a0b, side: THREE.DoubleSide, roughness: 0.95, transparent: true, opacity: 0.92 });
+  const featherMat = new THREE.MeshStandardMaterial({ color: at(C.feather), emissive: at(C.featherE), side: THREE.DoubleSide, roughness: 0.95, transparent: true, opacity: 0.92 });
   const wings = [];
   for (const side of [-1, 1]) {
     const wing = new THREE.Group();
@@ -92,28 +123,183 @@ function angelMesh(red) {
     wings.push(wing);
   }
 
+  // The halo stays as it spawned (a disguised red angel keeps its white halo).
   const halo = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.018, 6, 40), new THREE.MeshBasicMaterial({ color: red ? 0xff3b2a : 0xffe2a0 }));
   halo.rotation.x = Math.PI / 2 - 0.25;
   halo.position.set(0, 2.42, 0.06);
   g.add(halo);
 
-  if (red) {
+  let eyeMat = null;
+  if (look !== 'white') {
+    eyeMat = new THREE.MeshBasicMaterial({ color: at(C.eye) });
     for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff3a22 }));
+      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), eyeMat);
       eye.scale.set(1.6, 0.7, 1);
       eye.position.set(side * 0.06, 1.97, -0.17);
       g.add(eye);
     }
-    const glow = new THREE.PointLight(0xff2a2a, 3, 6, 2);
-    glow.position.set(0, 2.1, -0.9);
-    g.add(glow);
-  } else {
-    const glow = new THREE.PointLight(0xfff1d0, 2.2, 4, 2);
-    glow.position.set(0, 2.5, 0);
-    g.add(glow);
   }
+  const pos = { white: [0, 2.5, 0], red: [0, 2.1, -0.9] };
+  const glow = angelGlow(red, pos);
+  g.add(glow);
   g.userData.wings = wings;
+  if (look === 'disguised') {
+    g.userData.reveal = (k) => {
+      lerpHex(robeMat.color, C.robe[0], C.robe[1], k);
+      lerpHex(robeMat.emissive, C.robeE[0], C.robeE[1], k);
+      hoodMat.color.copy(robeMat.color);
+      hoodMat.emissive.copy(robeMat.emissive);
+      lerpHex(featherMat.color, C.feather[0], C.feather[1], k);
+      lerpHex(featherMat.emissive, C.featherE[0], C.featherE[1], k);
+      lerpHex(eyeMat.color, C.eye[0], C.eye[1], k);
+      for (const [arm, hand, side] of arms) posed(arm, hand, side, k);
+      lerpGlow(glow, pos, k);
+    };
+  }
   return g;
+}
+
+// The Blender angel (tools/build_angel.py): metric, feet at y = 0, face at
+// y = 1.95, hood crown 2.28 m, facing +Z. Per-variant materials are made once
+// per loaded model and shared by every clone (never disposed per angel).
+const ANGEL_WING_SCALE = 0.85; // the authored ±1.6 m span is wider than a 3 m corridor
+const angelMatCache = new WeakMap();
+function angelMaterials(model, red) {
+  let cache = angelMatCache.get(model);
+  if (!cache) {
+    const src = {};
+    model.scene.traverse((o) => { if (o.isMesh && !Array.isArray(o.material)) src[o.material.name] = o.material; });
+    angelMatCache.set(model, (cache = { src }));
+  }
+  const key = red ? 'red' : 'white';
+  if (cache[key]) return cache[key];
+  const { src } = cache;
+  // Clones keep vertexColors (the baked AO) and the authored roughness/sides.
+  const tint = (name, color, emissive) => {
+    const m = src[name]?.clone();
+    if (!m) return undefined;
+    m.color.setHex(color);
+    m.emissive.setHex(emissive);
+    m.emissiveIntensity = 1;
+    m.userData.shared = true;
+    return m;
+  };
+  const mats = red
+    ? {
+      angel_stone: tint('angel_stone', 0x8c0d16, 0x260004),
+      angel_wing: tint('angel_wing', 0x5c0a10, 0x140002),
+      angel_eyes: src.angel_eyes, // as authored: emissive red at strength 6, so it blooms
+    }
+    : {
+      angel_stone: tint('angel_stone', 0xc4c1ba, 0x0e0f11),
+      angel_wing: tint('angel_wing', 0xbab7b1, 0x0b0c0d),
+      angel_eyes: src.angel_shadow, // hands cover the face; no glow behind them
+    };
+  cache[key] = mats;
+  return mats;
+}
+
+function angelModel(model, look) {
+  const red = look === 'red';
+  const { root, mixer, actions } = cloneModel(model);
+  const white = angelMaterials(model, false);
+  const blood = angelMaterials(model, true);
+  const mats = red ? blood : white;
+  const slots = []; // [mesh, authored material name] for the reveal
+  let hands = null;
+  // A straight weep -> lower blend sinks the hands into the mantle halfway
+  // (both poses are deltas from arms hanging under it), so the path bulges:
+  // the extra sin() share pushes the hands out in front while they come down.
+  const HAND_BULGE = 0.35;
+  const pose = (k) => {
+    if (!hands) return;
+    const d = hands.morphTargetDictionary;
+    const bulge = HAND_BULGE * Math.sin(Math.PI * k);
+    hands.morphTargetInfluences.fill(0);
+    if (d.weep !== undefined) hands.morphTargetInfluences[d.weep] = 1 - k + bulge;
+    if (d.lower !== undefined) hands.morphTargetInfluences[d.lower] = k + bulge;
+  };
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = o.material?.name;
+    slots.push([o, name]);
+    if (mats[name]) o.material = mats[name];
+    // Hands: weep (white) or lower (red) shape key; only the reveal blends them.
+    if (o.morphTargetDictionary && o.morphTargetInfluences) hands = o;
+    if (o.name.startsWith('wing_')) o.scale.setScalar(ANGEL_WING_SCALE);
+  });
+  pose(red ? 1 : 0);
+  const turn = new THREE.Group();
+  turn.rotation.y = Math.PI; // the game's enemies face -Z
+  turn.add(root);
+  const g = new THREE.Group();
+  g.add(turn);
+  // White glow in front of the face, not over the crown (a light right above
+  // the hood blows the pale stone out).
+  const pos = { white: [0, 2.7, -0.8], red: [0, 2.1, -0.9] };
+  const glow = angelGlow(red, pos);
+  g.add(glow);
+  // No mixer updates while it waits or shudders: a statue keeps the rest pose.
+  g.userData.anim = { mixer, actions, current: null };
+  if (look === 'disguised') {
+    // Mid-reveal this angel needs its own colours: temporary clones, freed
+    // when it finishes (shared red materials) or is removed (remove()).
+    let temp = null;
+    const src = angelMatCache.get(model).src;
+    g.userData.reveal = (k) => {
+      pose(k);
+      lerpGlow(glow, pos, k);
+      if (k >= 1) {
+        for (const [o, name] of slots) if (blood[name]) o.material = blood[name];
+        if (temp) Object.values(temp).forEach((m) => m.dispose());
+        temp = g.userData.tempMats = null;
+        return;
+      }
+      if (!temp) {
+        temp = g.userData.tempMats = {
+          angel_stone: white.angel_stone.clone(),
+          angel_wing: white.angel_wing.clone(),
+          angel_eyes: src.angel_eyes.clone(),
+        };
+        for (const m of Object.values(temp)) m.userData.shared = false;
+        for (const [o, name] of slots) if (temp[name]) o.material = temp[name];
+      }
+      for (const name of ['angel_stone', 'angel_wing']) {
+        temp[name].color.lerpColors(white[name].color, blood[name].color, k);
+        temp[name].emissive.lerpColors(white[name].emissive, blood[name].emissive, k);
+      }
+      temp.angel_eyes.color.lerpColors(src.angel_shadow.color, src.angel_eyes.color, k);
+      temp.angel_eyes.emissiveIntensity = src.angel_eyes.emissiveIntensity * k;
+    };
+  }
+  return g;
+}
+
+// ---- the red angel's disguise ----------------------------------------------
+// A red angel spawns looking like a white angel. When it first sees the player
+// (awake, in range, clear line of sight; where the player looks doesn't
+// matter) it stops, turns to them and over REVEAL_MS lowers its hands and
+// bleeds red.
+// - The first reveal of a run is forced: the player is held from its start
+//   (holdUntil) and their camera locked on its face; the whole freeze, reveal
+//   included, is freezeMs, so freezeFor at the end is what remains.
+// - Later reveals don't hold the player; freezeFor at the end is a full freezeMs.
+// Pure: returns the next state and what to do (freezeFor 0 = no freeze now).
+export const REVEAL_MS = 900;
+export function stepReveal(state, { now, sees, waiting, first, freezeMs = RULES.red.freeze * 1000 }) {
+  const idle = { state, start: false, holdUntil: null, freezeFor: 0 };
+  if (state.phase === 'hidden') {
+    if (waiting || !sees) return { ...idle, t: 0 };
+    const forced = !!first;
+    return { state: { phase: 'revealing', at: now, forced }, start: true, holdUntil: forced ? now + freezeMs : null, freezeFor: 0, t: 0 };
+  }
+  if (state.phase === 'revealing') {
+    const t = Math.min(1, (now - state.at) / REVEAL_MS);
+    if (t < 1) return { ...idle, t };
+    const freezeFor = state.forced ? Math.max(0, state.at + freezeMs - now) : freezeMs;
+    return { state: { phase: 'revealed', at: state.at, forced: state.forced }, start: false, holdUntil: null, freezeFor, t: 1 };
+  }
+  return { ...idle, t: 1 };
 }
 
 function foxMesh() {
@@ -157,11 +343,11 @@ function foxModel(model) {
   glow.position.y = 1.2;
   g.add(glow);
   g.userData.anim = { mixer, actions, current: null };
-  playFox(g, 'Survey');
+  playAnim(g, 'Survey');
   return g;
 }
 
-function playFox(mesh, name) {
+function playAnim(mesh, name) {
   const a = mesh.userData.anim;
   if (!a || a.current === name || !a.actions[name]) return;
   const next = a.actions[name];
@@ -194,17 +380,23 @@ export function createEnemies(scene, hooks) {
   function count(type) { return list.filter((e) => e.type === type).length; }
 
   // waitIn: a room block id. The enemy stands as a statue until the player's
-  // cell is inside that room.
-  function spawn(type, cell, now, { waitIn = null } = {}) {
+  // cell is inside that room. A red angel spawns disguised as a white one
+  // (stepReveal) unless `revealed` (debug).
+  function spawn(type, cell, now, { waitIn = null, revealed = false } = {}) {
     if (!cell || count(type) >= RULES[type].max) return null;
     const { x, z } = toWorld(cell[0], cell[1]);
+    const disguised = type === 'red' && !revealed;
+    const look = type === 'white' ? 'white' : disguised ? 'disguised' : 'red';
     let mesh = null;
     if (type === 'fox' && models.fox) mesh = foxModel(models.fox);
-    mesh ||= type === 'fox' ? foxMesh() : angelMesh(type === 'red');
+    if (type !== 'fox' && models.angel) {
+      try { mesh = angelModel(models.angel, look); } catch (err) { console.warn('angel model failed; using the procedural angel', err); }
+    }
+    mesh ||= type === 'fox' ? foxMesh() : angelMesh(look);
     mesh.position.set(x, 0, z);
     mesh.scale.setScalar(0.01);
     scene.add(mesh);
-    const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0 };
+    const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0, reveal: disguised ? { phase: 'hidden', at: 0 } : null };
     mesh.traverse((o) => {
       o.userData.enemy = enemy;
       if (o.isMesh) o.castShadow = true; // the High-only shadow light (render.js)
@@ -218,6 +410,8 @@ export function createEnemies(scene, hooks) {
     scene.remove(enemy.mesh);
     const anim = enemy.mesh.userData.anim;
     if (anim) { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(anim.mixer.getRoot()); }
+    const temp = enemy.mesh.userData.tempMats; // a model angel removed mid-reveal
+    if (temp) Object.values(temp).forEach((m) => m.dispose());
     enemy.mesh.traverse((o) => {
       if (o.isSkinnedMesh) o.skeleton.dispose();
       if (o.userData.shared) return; // owned by the loaded model, reused by the next clone
@@ -257,6 +451,32 @@ export function createEnemies(scene, hooks) {
     enemy.mesh.rotation.y += turn * Math.min(1, dt * 8);
   }
 
+  // The red gaze test: within sight, inside the cone ahead of the camera, in clear view.
+  function seesFace(enemy, camera, level, player) {
+    const to = new THREE.Vector3(enemy.x, 1.95, enemy.z).sub(camera.position);
+    const dist = to.length();
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+    const angle = THREE.MathUtils.radToDeg(forward.angleTo(to.normalize()));
+    return dist < RULES.red.sight && angle < RULES.red.gazeCone && lineOfSight(level, player.x, player.z, enemy.x, enemy.z);
+  }
+
+  function freezePlayer(now, ms = RULES.red.freeze * 1000) {
+    freezeUntil = Math.max(freezeUntil, now + ms);
+    freezeCooldownUntil = freezeUntil + RULES.red.freezeCooldown * 1000;
+    hooks.onFreeze(Math.round((freezeUntil - now) / 100) / 10);
+  }
+
+  // The disguised angel's own sight: in range with a clear line, facing aside.
+  function angelSees(enemy, level, player) {
+    return Math.hypot(player.x - enemy.x, player.z - enemy.z) < RULES.red.sight && lineOfSight(level, enemy.x, enemy.z, player.x, player.z);
+  }
+
+  function faceToward(enemy, x, z, dt) {
+    const want = Math.atan2(-(x - enemy.x), -(z - enemy.z));
+    const turn = Math.atan2(Math.sin(want - enemy.mesh.rotation.y), Math.cos(want - enemy.mesh.rotation.y));
+    enemy.mesh.rotation.y += turn * Math.min(1, dt * 8);
+  }
+
   function chaseTarget(level, enemy, player) {
     if (lineOfSight(level, enemy.x, enemy.z, player.x, player.z)) return [player.x, player.z];
     const next = nextStep(level, toCell(enemy.x, enemy.z), toCell(player.x, player.z));
@@ -268,21 +488,11 @@ export function createEnemies(scene, hooks) {
   function update(dt, now, level, player, camera, reduced) {
     const frozen = now < freezeUntil;
 
-    // Red angel gaze: meeting its eyes freezes you, not it.
+    // Red angel gaze: meeting its eyes freezes you, not it (once revealed).
     if (!frozen && now >= freezeCooldownUntil && now - lastGaze > 100) {
       lastGaze = now;
-      const red = list.find((e) => e.type === 'red' && !e.waitIn);
-      if (red) {
-        const to = new THREE.Vector3(red.x, 1.95, red.z).sub(camera.position);
-        const dist = to.length();
-        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-        const angle = THREE.MathUtils.radToDeg(forward.angleTo(to.normalize()));
-        if (dist < RULES.red.sight && angle < RULES.red.gazeCone && lineOfSight(level, player.x, player.z, red.x, red.z)) {
-          freezeUntil = now + RULES.red.freeze * 1000;
-          freezeCooldownUntil = freezeUntil + RULES.red.freezeCooldown * 1000;
-          hooks.onFreeze(RULES.red.freeze);
-        }
-      }
+      const red = list.find((e) => e.type === 'red' && !e.waitIn && (!e.reveal || e.reveal.phase === 'revealed'));
+      if (red && seesFace(red, camera, level, player)) freezePlayer(now);
     }
 
     for (const enemy of [...list]) {
@@ -291,7 +501,12 @@ export function createEnemies(scene, hooks) {
       enemy.mesh.scale.setScalar(Math.max(0.01, grow));
       const dist = Math.hypot(player.x - enemy.x, player.z - enemy.z);
       const anim = enemy.mesh.userData.anim;
-      if (anim) { anim.mixer.update(dt); if (enemy.waitIn || now < enemy.shudderUntil) playFox(enemy.mesh, 'Survey'); }
+      if (anim && enemy.type === 'fox') { anim.mixer.update(dt); if (enemy.waitIn || now < enemy.shudderUntil) playAnim(enemy.mesh, 'Survey'); }
+      // Angels: frozen stone until awake and past the shudder, then the wings flap.
+      if (anim && enemy.type !== 'fox' && !enemy.waitIn && now >= enemy.shudderUntil && !reduced) {
+        playAnim(enemy.mesh, 'wing_flap');
+        anim.mixer.update(dt);
+      }
 
       if (enemy.waitIn) {
         if (blockAt(level, ...toCell(player.x, player.z)) !== enemy.waitIn) continue;
@@ -301,12 +516,37 @@ export function createEnemies(scene, hooks) {
         hooks.onWake?.(enemy);
       }
       if (now < enemy.shudderUntil) {
-        if (!reduced) enemy.mesh.rotation.z = Math.sin(now * 0.12) * 0.08;
+        // The stone shudders awake: a quick wobble on two axes.
+        if (!reduced) {
+          enemy.mesh.rotation.z = Math.sin(now * 0.12) * 0.08;
+          enemy.mesh.rotation.x = Math.sin(now * 0.17 + 1) * 0.035;
+        }
         continue;
       }
       enemy.mesh.rotation.z = 0;
+      enemy.mesh.rotation.x = 0;
 
-      if (enemy.type === 'fox') {
+      // A disguised red angel: hunts like a white one until it sees the
+      // player, then stops, turns to them and reveals itself (stepReveal).
+      const disguise = enemy.reveal && enemy.reveal.phase !== 'revealed' ? enemy.reveal : null;
+      const rv = disguise && stepReveal(disguise, {
+        now, waiting: false, first: disguise.phase === 'hidden' && (hooks.isFirstReveal?.() ?? false),
+        sees: disguise.phase === 'hidden' && angelSees(enemy, level, player),
+      });
+      if (rv) {
+        enemy.reveal = rv.state;
+        // A forced reveal holds the player silently from its first frame
+        // (onFreeze waits for the hands to come down); lookLock() turns their camera.
+        if (rv.holdUntil) freezeUntil = Math.max(freezeUntil, rv.holdUntil);
+        if (rv.start) hooks.onReveal?.(enemy, { forced: rv.state.forced });
+      }
+
+      if (rv && rv.state.phase !== 'hidden') {
+        faceToward(enemy, player.x, player.z, dt);
+        const k = rv.t * rv.t * (3 - 2 * rv.t); // smoothstep
+        enemy.mesh.userData.reveal?.(k);
+        if (rv.freezeFor > 0) freezePlayer(now, rv.freezeFor);
+      } else if (enemy.type === 'fox') {
         if (now - enemy.wokeAt > r.summonAfter * 1000) {
           hooks.onSummon(enemy);
           remove(enemy);
@@ -325,8 +565,8 @@ export function createEnemies(scene, hooks) {
           }
           if (best) step(enemy, level, best.x, best.z, r.speed, dt);
           // Close in and it bolts; a distant player only makes it walk off.
-          playFox(enemy.mesh, dist < r.flee * 0.6 ? 'Run' : 'Walk');
-        } else playFox(enemy.mesh, 'Survey');
+          playAnim(enemy.mesh, dist < r.flee * 0.6 ? 'Run' : 'Walk');
+        } else playAnim(enemy.mesh, 'Survey');
       } else {
         // The freeze holds only the player; the red angel walks in and strikes.
         // GOD's angels always know where you are: they hunt along the
@@ -335,7 +575,7 @@ export function createEnemies(scene, hooks) {
           const target = chaseTarget(level, enemy, player);
           if (target) step(enemy, level, target[0], target[1], r.speed, dt);
         }
-        if (dist < r.reach && now - enemy.lastHit > r.cooldown * 1000) {
+        if (!disguise && dist < r.reach && now - enemy.lastHit > r.cooldown * 1000) {
           enemy.lastHit = now;
           hooks.onDamage(r.damage, enemy);
         }
@@ -356,7 +596,7 @@ export function createEnemies(scene, hooks) {
     return frozen;
   }
 
-  // Space: a 10 m ray from the eye; any enemy it touches is destroyed (PlayerAttack.cs).
+  // Strike (Enter, click or F): a 10 m ray from the eye; any enemy it touches is destroyed (PlayerAttack.cs).
   function strike(camera) {
     raycaster.set(camera.position, new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion));
     raycaster.far = 10;
@@ -390,12 +630,18 @@ export function createEnemies(scene, hooks) {
     for (const p of pickups) scene.remove(p.mesh);
     pickups.length = 0;
     freezeUntil = 0;
+    freezeCooldownUntil = 0;
   }
 
   return {
     spawn, update, strike, clear, removeInBlocks,
     setModels(m) { models = m || {}; },
     get list() { return list; },
+    // During the run's first (forced) reveal the player's camera is held on its face.
+    lookLock() {
+      const e = list.find((x) => x.reveal?.phase === 'revealing' && x.reveal.forced);
+      return e ? { x: e.x, y: 1.95, z: e.z, at: e.reveal.at } : null;
+    },
     counts: () => ({ white: count('white'), red: count('red'), fox: count('fox') }),
     frozen: (now) => now < freezeUntil,
   };

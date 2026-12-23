@@ -90,6 +90,13 @@ export const STAND_IN_QUIPS = {
     'Why do you trust a door that closes behind you?',
     'Did you count how many were sleeping?',
   ],
+  // The disguised red angel lowers its hands (enemies.js stepReveal).
+  revealed: [
+    'Did it look like the others to you?',
+    'Were its hands ever really covering its eyes?',
+    'How long had it been watching you weep with it?',
+    'Did you think every statue was weeping?',
+  ],
   wrong_wall: [
     'Did you expect every wall to be solid?',
     'Was it the wall that lied, or your hands?',
@@ -185,7 +192,7 @@ export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) 
 // entries; hazard is a type string or a hazard object.
 const QUIP_FOR = {
   took_road: 'took_road', fell: 'fell', frozen: 'frozen', hesitated: 'hesitating',
-  ambush_woke: 'ambushed', wrong_wall: 'wrong_wall',
+  ambush_woke: 'ambushed', wrong_wall: 'wrong_wall', red_revealed: 'revealed',
 };
 const QUIP_FOR_HIT = { lava: 'burned', saw: 'cut', spikes: 'spiked' };
 const QUIP_FOR_BOOBY = {

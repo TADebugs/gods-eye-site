@@ -161,6 +161,6 @@ test('a waiting red angel in view does not freeze the player until it wakes', ()
   run({ x: 15, z: 0, hp: 100 }, 2);
   assert.equal(froze, 0, 'statue red angel froze the player');
   assert.equal(en.frozen(now), false);
-  run({ x: 17, z: 0, hp: 100 }, 1);
+  run({ x: 17, z: 0, hp: 100 }, 1.5); // wake shudder 0.3 s, then the disguised angel's 0.9 s reveal
   assert.ok(froze >= 1, 'awake red angel never froze the player');
 });

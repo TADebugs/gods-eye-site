@@ -31,6 +31,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid #fff; outline-offset:
 .fx-freeze { display: flex; align-items: center; justify-content: center; background: radial-gradient(ellipse at center, #ff00001a 10%, #5a0000b3 100%); }
 .fx-freeze span { font: 500 13px var(--mono); letter-spacing: .3em; color: #ffd3c8; }
 .fx-freeze.on { opacity: 1; }
+.fx-claws { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.fx-claws .claw { position: absolute; overflow: visible; filter: drop-shadow(0 0 3px #000a); }
 .fx-look { background: radial-gradient(circle at 50% 50%, transparent 0 34%, #000 35%); transform: scale(2.4); transition: opacity .2s, transform .5s ease; }
 .fx-look.on { opacity: .82; transform: scale(1); }
 
