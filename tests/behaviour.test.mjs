@@ -164,3 +164,34 @@ test('a waiting red angel in view does not freeze the player until it wakes', ()
   run({ x: 17, z: 0, hp: 100 }, 1.5); // wake shudder 0.3 s, then the disguised angel's 0.9 s reveal
   assert.ok(froze >= 1, 'awake red angel never froze the player');
 });
+
+test('a heal pickup frees its geometry and material when taken, and on clear', () => {
+  const level = sample();
+  for (const take of [true, false]) {
+    const scene = new THREE.Scene();
+    let healed = 0;
+    const en = createEnemies(scene, { onDamage() {}, onKill() {}, onSummon() {}, onHeal: () => healed++, onFreeze() {} });
+    const fox = en.spawn('fox', [3, 0], 0);
+    fox.mesh.scale.setScalar(1);
+    fox.mesh.updateMatrixWorld(true);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(fox.x - 4, 0.4, fox.z);
+    camera.lookAt(fox.x, 0.3, fox.z);
+    camera.updateMatrixWorld();
+    assert.equal(en.strike(camera), fox);
+    const pickup = scene.children.find((o) => o.userData.accent && !o.userData.enemy);
+    assert.ok(pickup, 'the fox dropped a pickup');
+    const disposed = [];
+    pickup.traverse((o) => {
+      if (!o.isMesh) return;
+      o.geometry.addEventListener('dispose', () => disposed.push('geo'));
+      o.material.addEventListener('dispose', () => disposed.push('mat'));
+    });
+    if (take) en.update(1 / 60, 100, level, { x: fox.x, z: fox.z, hp: 50 }, camera, true);
+    else en.clear();
+    assert.equal(healed, take ? 1 : 0);
+    assert.ok(!scene.children.includes(pickup));
+    assert.equal(disposed.filter((d) => d === 'geo').length, 2);
+    assert.ok(disposed.includes('mat'));
+  }
+});

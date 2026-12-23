@@ -664,13 +664,22 @@ export function createEnemies(scene, hooks) {
     for (const p of [...pickups]) {
       p.mesh.rotation.y += dt * 1.5;
       if (Math.hypot(player.x - p.x, player.z - p.z) < 1.1) {
-        scene.remove(p.mesh);
-        hooks.accents?.delete(p.mesh.userData.accent);
+        dropPickup(p);
         pickups.splice(pickups.indexOf(p), 1);
         hooks.onHeal();
       }
     }
     return frozen;
+  }
+
+  // A pickup leaves the scene with its geometry and material (one per fox kill;
+  // the warm-up's sample keeps the program compiled).
+  function dropPickup(p) {
+    scene.remove(p.mesh);
+    hooks.accents?.delete(p.mesh.userData.accent);
+    const mats = new Set();
+    p.mesh.traverse((o) => { if (o.isMesh) { o.geometry.dispose(); mats.add(o.material); } });
+    for (const mat of mats) mat.dispose();
   }
 
   // Strike (Enter, click or F): a 10 m ray from the eye; any enemy it touches is destroyed (PlayerAttack.cs).
@@ -706,7 +715,7 @@ export function createEnemies(scene, hooks) {
   function clear() {
     flow = null;
     for (const e of [...list]) remove(e);
-    for (const p of pickups) { scene.remove(p.mesh); hooks.accents?.delete(p.mesh.userData.accent); }
+    for (const p of pickups) dropPickup(p);
     pickups.length = 0;
     freezeUntil = 0;
     freezeCooldownUntil = 0;
