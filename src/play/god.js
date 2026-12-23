@@ -2,6 +2,7 @@
 // available (a scripted stand-in that follows the same rules, clearly labelled).
 import { pickLayout } from './forks.js';
 import { TRAP_SET_DEFAULT } from './hazards.js';
+import { crackFor, STAND_IN_QUIPS } from './lucifer.js';
 
 export const CADENCE = {
   firstLookMs: 6000,
@@ -128,7 +129,15 @@ export function standIn(state, rng = Math.random) {
     }
   }
 
-  if (fork) chooseTraps(fork, state.level ?? 1, rng, pick);
+  if (fork) chooseTraps(fork, state.level ?? 1, rng, pick, favouredSide(state.habits));
+
+  // Levels 4, 8, 12...: the first look of the level asks the crack question.
+  const crack = state.crack_due ? crackFor(state.level) : null;
+  if (crack) question = crack;
+
+  // Lines for between looks: one question per event, from the pool.
+  const lucifer_quips = {};
+  for (const [k, pool] of Object.entries(STAND_IN_QUIPS)) lucifer_quips[k] = pick(pool);
 
   return {
     intent,
@@ -139,21 +148,36 @@ export function standIn(state, rng = Math.random) {
     mood: rng() < 0.3 ? { torches: pick(['dim', 'normal']), fog: pick(['normal', 'thick']) } : null,
     teleport_to: null,
     lucifer_question: question,
+    lucifer_quips,
     source: 'stand-in',
   };
+}
+
+// The side the player usually picks on side-by-side forks: at least two picks
+// more than the other side. Null when there is no clear habit.
+function favouredSide(h) {
+  const left = Number(h?.roads?.left) || 0;
+  const right = Number(h?.roads?.right) || 0;
+  return left - right >= 2 ? 'left' : right - left >= 2 ? 'right' : null;
 }
 
 // Traps for the stand-in: at most one per road; below level 5 at most one road
 // is trapped, from level 5 both may be. On levels 1-2 the way-up road is never
 // trapped, so the early game stays fair. Harder traps every 4 levels.
-function chooseTraps(fork, lvl, rng, pick) {
+// Habits: on a side-by-side fork the side the player keeps picking is always
+// trapped (below level 5 it is the only trapped road).
+function chooseTraps(fork, lvl, rng, pick, side) {
   const chance = Math.min(0.75, 0.35 + 0.1 * lvl);
   const open = fork.routes.filter((r) => !(lvl <= 2 && r.way_up));
   const trap = (r) => {
     r.hazard = { type: pick(TRAP_SET_DEFAULT), twist: rng() < 0.5, level: Math.min(3, 1 + Math.floor((lvl - 1) / 4)) };
     r.length = Math.max(3, r.length); // a trap needs a cell to read it and a cell to land
   };
-  if (lvl < 5) {
+  const favoured = fork.layout === 'side_by_side' && side ? open.find((r) => r.exit.endsWith(side === 'left' ? '.L' : '.R')) : null;
+  if (favoured) {
+    trap(favoured);
+    if (lvl >= 5) for (const r of open) if (r !== favoured && rng() < chance) trap(r);
+  } else if (lvl < 5) {
     if (open.length && rng() < chance) trap(pick(open));
   } else {
     for (const r of open) if (rng() < chance) trap(r);

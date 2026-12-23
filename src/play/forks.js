@@ -24,6 +24,11 @@ const SPLIT_ID = /^(.+)\.([NESW])\.([LR])$/;
 const ck = ([i, j]) => `${i},${j}`;
 const clamp = (v, lo, hi, d) => Math.max(lo, Math.min(hi, Number.isFinite(v) ? Math.round(v) : d));
 
+// Which side a road is on: split-wall roads ("<block>.<dir>.L|R") are left and
+// right as seen from inside the fork room facing that wall (grid.js SPLIT),
+// which is how the player sees the pair when choosing. Other roads: null.
+export const roadSide = (exitId) => ({ L: 'left', R: 'right' })[/\.[NESW]\.([LR])$/.exec(exitId ?? '')?.[1]] ?? null;
+
 export function pickLayout(rng = Math.random) {
   const r = rng();
   return r < 0.4 ? 'side_by_side' : r < 0.8 ? 'two_walls' : 'one_hidden';

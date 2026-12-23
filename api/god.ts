@@ -11,6 +11,22 @@ const MAX_IMAGE_CHARS = 300_000;
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_PER_WINDOW = 40;
 
+// Lucifer's lines between looks, one per game event. Every key is optional:
+// a plan without them still works (the game falls back to its own pool).
+const QUIP_KEYS = ['took_road', 'burned', 'fell', 'cut', 'spiked', 'frozen', 'hesitating', 'ambushed', 'wrong_wall'] as const;
+const quip = z.string().max(100).optional().describe('LUCIFER: one question, at most 14 words.');
+const luciferQuips = z
+  .object(Object.fromEntries(QUIP_KEYS.map((k) => [k, quip])) as Record<(typeof QUIP_KEYS)[number], typeof quip>)
+  .optional()
+  .describe(
+    "LUCIFER's lines for between looks, shown the moment the event happens: took_road (player chose a road), burned (lava), fell (a dropped tile), cut (saw), spiked, frozen (met the red angel's eyes), hesitating (won't choose a road), ambushed (statues woke in a room), wrong_wall (walked into a fake doorway). One question each; skip keys that do not fit this moment.",
+  );
+
+// The private lore behind the crack questions. Only sent on the first look of
+// levels 4, 8, 12... (state.crack_due, decided by the game). Draft text; the
+// owner may revise it.
+const LORE_NOTE = 'Beneath the dungeon is a story you may only hint at, never tell. Long ago GOD built this place for someone, and that someone did not leave; Lucifer saw what became of them and is bound to ask, never to answer. On levels 4, 8 and 12 and so on, give Lucifer exactly one "crack" question that brushes against this: why GOD watches so closely, what happened to the last player, why the way up will not hold still. Keep it a question, keep it under 14 words, never explain it, and never mention it on other levels. If the player seems to be listening, do not reward them.';
+
 const planSchema = z.object({
   intent: z.string().describe("GOD's intent in at most 12 cold words, e.g. 'It heals too easily. Keep it here.'"),
   reasoning: z.string().describe('Two sentences: what GOD saw in the frames and numbers, and why this plan.'),
@@ -69,7 +85,8 @@ const planSchema = z.object({
     })
     .nullable(),
   teleport_to: z.string().nullable().describe('Rarely: a block id to move the player to.'),
-  lucifer_question: z.string().describe('LUCIFER: one short question, never an answer or an instruction.'),
+  lucifer_question: z.string().describe('LUCIFER: one short question (at most 14 words), never an answer or an instruction.'),
+  lucifer_quips: luciferQuips,
 });
 
 const requestSchema = z.object({
@@ -98,6 +115,8 @@ GOD - the Omnipotent Architect and ruler (antagonist).
 - Spawns: white (basic chaser, 2 HP per hit), red (elite, 5 HP per hit; meeting its gaze freezes the player), fox (flees for 60 s; if killed it drops a full heal, if not it summons a white angel). Spawn in player.block ("new" only for a forced single road); angels appear in the cell of that block nearest the player, at least 5 m away, and hunt the player from anywhere. Spawning in a far, old block only delays the fight.
 - Mood: torches and fog. Darkness raises tension.
 - Read the frames: where the player stands, what they are looking at, which enemies are near. Read the numbers: hp, kills, time on this level, and how your last plans went (history). Adapt: punish confidence, test hesitation, reward nothing for free.
+- TRAPS: pick hazard types only from state.trap_set (state.theme names the level's look, or is null).
+- EVENTS AND HABITS: state.events lists what happened since your last look, in order (took_road with fork, road and side; hazard_hit; jumped_over; jumped_early; fell; frozen; hesitated; ambush_woke; hidden_found; wrong_wall; fox_caught). state.habits sums up the whole run: roads {left, right} on side-by-side forks, nearer_road (times the player took road A, the nearer one), hidden_found / hidden_missed, jumps_early, hazards_hit by type. Exploit patterns: trap the side the player keeps choosing, put a landing twist where they jump early, hide the road they never look for.
 
 THE COVENANT (rules GOD cannot break):
 - The way up is earned: the player must destroy covenant.kills_needed enemies on this level (kills_level counts them), or survive 3 minutes. Until then any way_up order is refused, so keep sending enemies.
@@ -107,9 +126,11 @@ THE COVENANT (rules GOD cannot break):
 - Keep plans small: at most 4 build orders and 4 spawns. An empty build list is allowed when GOD wants the player to wait.
 
 LUCIFER - the Fallen Oracle (helper, cursed).
-- Sees everything GOD sees and decides. Wants the player to escape upward.
-- Cursed: can ONLY ask a single short question, never state an answer or give an instruction.
-- His question must point at something real: what GOD just built or sealed, the fox, the red angel's eyes, the way up, the player's own pattern.
+- Sees everything GOD sees and decides. Wants the player to escape upward, and despises how they play.
+- Cursed to speak ONLY in questions: never an answer, never an instruction.
+- Deadpan, dry, short (at most 14 words), fourth-wall-aware ("Is someone watching you play this? Do they know?"). Never profane, never cruel about the person, only about their choices.
+- Every question points at something real in this run (what GOD just built or sealed, the fox, the red angel's eyes, the way up, the player's habits and events) and, when a trap is involved, contains the tell.
+- lucifer_question is spoken when GOD looks; lucifer_quips are a small bank of questions for the moments between looks, keyed by event.
 
 Respond with the structured plan only.`;
 
@@ -146,9 +167,9 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const { output, usage } = await generateText({
       model: MODEL,
-      instructions: INSTRUCTIONS,
+      instructions: input.state.crack_due === true ? `${INSTRUCTIONS}\n\nLORE NOTE (private, this look only):\n${LORE_NOTE}` : INSTRUCTIONS,
       output: Output.object({ schema: planSchema }),
-      maxOutputTokens: 600,
+      maxOutputTokens: 800, // the plan aims for ~600; headroom so quips never truncate the JSON
       messages: [
         {
           role: 'user',
@@ -162,7 +183,9 @@ export async function POST(request: Request): Promise<Response> {
         },
       ],
     });
-    return reply({ ...output, source: 'live', model: MODEL, ms: Date.now() - started, tokens: usage?.totalTokens ?? null });
+    const tokens = { input: usage?.inputTokens ?? null, output: usage?.outputTokens ?? null, total: usage?.totalTokens ?? null };
+    console.log('god look tokens:', JSON.stringify(tokens), 'crack:', input.state.crack_due === true);
+    return reply({ ...output, source: 'live', model: MODEL, ms: Date.now() - started, tokens: tokens.total, usage: tokens });
   } catch (error) {
     console.error('god call failed:', error instanceof Error ? error.message : error);
     return reply({ error: 'model_unavailable' }, 503);

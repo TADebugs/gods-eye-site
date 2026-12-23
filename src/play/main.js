@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, findExit, openExits, spawnCell, toCell } from './grid.js';
 import { createRenderer, SLAM_MS } from './render.js';
 import {
-  applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, scheduleForLevel, sealByGod, unfoundBlocks,
+  applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, roadSide, scheduleForLevel, sealByGod, unfoundBlocks,
 } from './forks.js';
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
-import { applyDamage, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
+import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards, TRAP_SET_DEFAULT } from './hazards.js';
 import { createHazardArt } from './hazard-art.js';
+import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
 
 const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
@@ -16,6 +17,9 @@ const PLAYER_SPEED = 4.4;
 const STRIKE_COOLDOWN = 500;
 const HESITATION_MS = 25000; // an open fork God seals himself if the player won't choose
 const UNVEIL_M = 2; // a hidden door shows itself within this distance
+const HESITATE_QUIP_MS = 12000; // Lucifer asks about the wait halfway to GOD's 25 s seal
+const QUIP_MS = 5000; // how long a quip stays on screen
+const EVENTS_PER_LOOK = 12; // GOD is told at most this many events since his last look
 
 let gfx;
 try {
@@ -38,6 +42,11 @@ let nearExit = null;
 let nearExitSince = 0;
 let lastStrike = 0;
 let pending = []; // delayed spawns
+// Lucifer between looks: what happened (events), and his lines for it. Reset per run.
+let eventLog = createEventLog();
+let quipper = createQuipper();
+let lastLookT = 0; // run seconds of GOD's last look: events since then go in his state
+let quietUntil = 0; // a look's question (or the crack line) is not talked over by quips
 let lastFrame = performance.now();
 
 // levelEpoch: bumped by startLevel. Game timers go through `later`, so a timer
@@ -81,7 +90,13 @@ const enemies = createEnemies(gfx.scene, {
     run.killsTotal++;
     run.killsLevel++;
     updateLevelHud();
-    if (enemy.type === 'fox') toast('THE FOX DROPPED A HEAL', false, 1600);
+    if (enemy.type === 'fox') { toast('THE FOX DROPPED A HEAL', false, 1600); logEvent({ type: 'fox_caught' }); }
+  },
+  // A statue in a road's room woke because the player walked in: an ambush (the fox is a gift).
+  onWake(enemy) {
+    const room = blockAt(run.level, ...toCell(enemy.x, enemy.z));
+    if (enemy.type === 'fox') logEvent({ type: 'fox_woke', room });
+    else logEvent({ type: 'ambush_woke', enemy: enemy.type, room });
   },
   onSummon(fox) {
     toast('THE FOX ESCAPED. IT CALLED AN ANGEL.', true, 2000);
@@ -94,6 +109,7 @@ const enemies = createEnemies(gfx.scene, {
     toast('HEALED TO 100', false, 1400);
   },
   onFreeze(seconds) {
+    logEvent({ type: 'frozen', seconds });
     $('fx-freeze').classList.add('on');
     uiAfter('freeze', seconds * 1000, () => $('fx-freeze').classList.remove('on'));
   },
@@ -153,6 +169,10 @@ function startLevel(number) {
 
 function startRun() {
   Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now() });
+  eventLog = createEventLog();
+  quipper = createQuipper();
+  lastLookT = 0;
+  quietUntil = 0;
   player.hp = 100;
   updateHp();
   setText('intent', '');
@@ -203,6 +223,7 @@ function facing() {
 function godState(now) {
   const cell = toCell(player.x, player.z);
   const alive = aliveCounts();
+  const looksThisLevel = run.looks.filter((l) => l.level === run.number).length;
   return describe(run.level, {
     time_on_level_s: Math.round((now - run.levelStartedAt) / 1000),
     hp: player.hp,
@@ -212,8 +233,14 @@ function godState(now) {
     player: { block: blockAt(run.level, cell[0], cell[1]), facing: facing(), near_exit: nearExit?.id ?? null },
     enemies: enemies.list.map((e) => ({ type: e.type, block: blockAt(run.level, ...toCell(e.x, e.z)) })),
     covenant: { kills_needed: KILLS_TO_CLEAR(run.number), level_cleared: levelCleared(), must_open_way_up: mustOpenWayUp(now) },
-    looks_this_level: run.looks.filter((l) => l.level === run.number).length,
+    looks_this_level: looksThisLevel,
     fork_open: Boolean(run.level.openFork),
+    theme: null, // themes arrive with Task 12
+    trap_set: TRAP_SET_DEFAULT,
+    events: eventLog.since(lastLookT).slice(-EVENTS_PER_LOOK),
+    habits: habits(run.forkLog, eventLog),
+    // Levels 4, 8, 12...: the first look of the level carries the crack question.
+    crack_due: Boolean(crackFor(run.number)) && looksThisLevel === 0,
   }, cell);
 }
 
@@ -243,13 +270,18 @@ async function look(now, reason) {
   $('frames').hidden = false;
 
   const state = godState(now);
+  lastLookT = runT();
   const mustOpen = state.covenant.must_open_way_up;
   const live = run.liveLooks < CADENCE.liveLooksPerRun;
   const epoch = levelEpoch.value;
   const plan = await askGod({ views, state, history: history(), live });
-  if (plan.source === 'live') run.liveLooks++;
+  if (plan.source === 'live') {
+    run.liveLooks++;
+    console.info('GOD look tokens', plan.usage ?? plan.tokens ?? null);
+  }
   // A plan made for another level (the player climbed while GOD thought) is dropped.
   if (!playing || epoch !== levelEpoch.value) { looking = false; return; }
+  quipper.load(plan.lucifer_quips); // this moment's lines; missing keys fall back to the pool
 
   const applied = executePlan(plan, now);
   const entry = {
@@ -267,6 +299,7 @@ async function look(now, reason) {
 
   setText('intent', plan.intent, 6500);
   setText('lucifer', plan.lucifer_question, 9000);
+  quietUntil = performance.now() + (state.crack_due ? 9000 : 4000);
   $('eye').classList.remove('looking');
   $('eye-label').textContent = plan.source === 'live' ? 'GOD HAS DECIDED' : 'GOD HAS DECIDED · STAND-IN';
   drawMap(true);
@@ -435,10 +468,13 @@ function settleFork(res, by) {
     gfx.setExitDisguise(chosen.exitId, false);
   }
   if (by === 'god') setText('intent', 'He chose for you.', 6500);
+  const side = fork.layout === 'side_by_side' ? roadSide(chosen.exitId) : null;
   run.forkLog.push({
     forkId: fork.id, layout: fork.layout, chosen: chosen.id, chosen_exit: chosen.exitId, by,
-    hidden_found: hiddenFound, way_up_route: fork.wayUpRoute ?? null, level: run.number,
+    hidden_found: hiddenFound, way_up_route: fork.wayUpRoute ?? null, level: run.number, side,
   });
+  if (by === 'god') logEvent({ type: 'sealed_by_god', fork: fork.id, kept: chosen.id }, 'hesitating');
+  else if (fork.layout !== 'forced') logEvent({ type: 'took_road', fork: fork.id, road: chosen.id, side, layout: fork.layout });
   if (res.wayUpMoved) toast('THE WAY UP WAS DOWN THE OTHER ROAD', true, 2400);
   syncWayUp();
   // Covenant: if this seal left no way forward, the next look must build.
@@ -458,8 +494,13 @@ function tickForks(now) {
     if (Math.hypot(player.x - (exit.cell[0] + di / 2) * CELL, player.z - (exit.cell[1] + dj / 2) * CELL) >= UNVEIL_M) continue;
     exit.hidden = false; // once, for good
     fork.hiddenFound = true;
+    logEvent({ type: 'hidden_found', fork: fork.id, road: r.id });
     gfx.setExitDisguise(r.exitId, false);
     drawMap(true);
+  }
+  if (fork.routes.length > 1 && !fork.hesitated && now - fork.openedAt >= HESITATE_QUIP_MS) {
+    fork.hesitated = true;
+    logEvent({ type: 'hesitated', fork: fork.id, seconds: Math.round((now - fork.openedAt) / 1000) });
   }
   const cell = toCell(player.x, player.z);
   const res = commitIfEntered(level, cell)
@@ -583,6 +624,8 @@ function tickGod(now) {
 // ---------- the player ----------
 function updatePlayer(dt, now) {
   const frozen = enemies.frozen(now);
+  const prevX = player.x;
+  const prevZ = player.z;
   if (!frozen) {
     if (keys.has('turn-left')) player.yaw += 1.8 * dt;
     if (keys.has('turn-right')) player.yaw -= 1.8 * dt;
@@ -596,8 +639,12 @@ function updatePlayer(dt, now) {
     if (canStand(run.level, player.x, player.z, nx, player.z)) player.x = nx;
     if (canStand(run.level, player.x, player.z, player.x, nz)) player.z = nz;
   }
-  const { landed } = stepMotion(motion, dt, now, { frozen });
+  const { landed, jumped } = stepMotion(motion, dt, now, { frozen });
   if (landed && !reducedQuery.matches) dipStartedAt = now;
+  if (jumped) {
+    const early = earlyJump(run.level, player.x, player.z, prevX, prevZ);
+    if (early) logEvent({ type: 'jumped_early', hazard: early });
+  }
 
   // Lingering at an unbuilt exit makes GOD look sooner.
   const exits = openExits(run.level);
@@ -633,6 +680,7 @@ const PUSH_SLICE = 0.25; // metres: a 1 m knockback stops at a wall instead of b
 function tickHazards(dt, now) {
   const level = run.level;
   const out = stepHazards(level, player, motion, dt, now);
+  for (const e of out.events) logEvent(e);
   hazardDebt += out.damage;
   const whole = Math.floor(hazardDebt + 1e-6);
   let spared = false;
@@ -682,6 +730,31 @@ function strike() {
   cross.classList.add('hit');
   uiAfter('crosshair', 120, () => cross.classList.remove('hit'));
   if (hit) drawMap(false);
+}
+
+// ---------- Lucifer between looks ----------
+// Every event goes in the log (GOD reads it at his next look); the ones with
+// a quip key make Lucifer speak at once, at most one line per 6 s (quipper).
+// Quips are spoken synchronously from the frame that saw the event, never
+// from a timer, so nothing from an old level can speak on a new one.
+const runT = () => Math.round((performance.now() - run.startedAt) / 100) / 10;
+function logEvent(e, key = quipKeyFor(e)) {
+  const ev = { t: runT(), ...e };
+  if (ev.hazard && typeof ev.hazard === 'object') {
+    const h = ev.hazard;
+    ev.hazard = h.type;
+    if (h.variant) ev.variant = h.variant;
+  }
+  eventLog.push(ev);
+  if (key) quip(key);
+  return ev;
+}
+function quip(key) {
+  const now = performance.now();
+  if (!playing || now < quietUntil) return null;
+  const line = quipper.say(key, now);
+  if (line) setText('lucifer', line, QUIP_MS); // textContent, never HTML
+  return line;
 }
 
 // ---------- HUD ----------
@@ -924,6 +997,14 @@ window.__godseye = {
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,
   hazardArt,
+  // Lucifer and habits: the run's event log, the habits GOD is told, the
+  // state GOD would get now, and a way to inject an event (e.g. { type: 'frozen' }).
+  events: () => eventLog.all(),
+  habits: () => habits(run.forkLog, eventLog),
+  godState: () => godState(performance.now()),
+  event: (e) => logEvent(e),
+  // Jump straight to level n (e.g. 4 to see the crack line on its first look).
+  gotoLevel(n) { startLevel(n); playing = true; },
   // Put a trap in road A's corridor: the open fork's, or a new forced
   // single road (corridor 5 if it fits) from the player's room.
   placeTrap: (type, twist = false, lvl = 1) => placeTrapDebug(type, twist, lvl),

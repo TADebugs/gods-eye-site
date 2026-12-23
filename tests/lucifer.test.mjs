@@ -114,3 +114,45 @@ test('load keeps only short questions, then falls back to the pool', () => {
   assert.equal(q.say('burned', 0), 'Why that road?');
   assert.ok(STAND_IN_QUIPS.burned.includes(q.say('burned', 1)));
 });
+
+// ---- Task 11 -------------------------------------------------------------
+import { quipKeyFor } from '../src/play/lucifer.js';
+
+test('habits ignores forced roads and God-sealed choices for nearer_road and sides', () => {
+  const forkLog = [
+    { forkId: 'F1', layout: 'side_by_side', chosen: 'A', side: 'left', by: 'player' },
+    { forkId: 'F2', layout: 'forced', chosen: 'A', by: 'player' },
+    { forkId: 'F3', layout: 'side_by_side', chosen: 'A', side: 'left', by: 'god' },
+    { forkId: 'F4', layout: 'two_walls', chosen: 'A', by: 'god' },
+    { forkId: 'F5', layout: 'side_by_side', chosen: 'B', side: 'right', by: 'player' },
+  ];
+  const h = habits(forkLog, createEventLog());
+  assert.deepEqual(h.roads, { left: 1, right: 1 });
+  assert.equal(h.nearer_road, 1);
+});
+
+test('load accepts one string per key (the API schema shape)', () => {
+  const q = createQuipper({ minGapMs: 0 });
+  q.load({ burned: 'Was the glow too subtle?', fell: 'Not a question.' });
+  assert.equal(q.say('burned', 0), 'Was the glow too subtle?');
+  assert.ok(STAND_IN_QUIPS.fell.includes(q.say('fell', 1)));
+});
+
+test('quipKeyFor maps game events to quip keys', () => {
+  const cases = [
+    [{ type: 'took_road' }, 'took_road'],
+    [{ type: 'hazard_hit', hazard: 'lava' }, 'burned'],
+    [{ type: 'hazard_hit', hazard: { type: 'saw' } }, 'cut'],
+    [{ type: 'hazard_hit', hazard: 'spikes' }, 'spiked'],
+    [{ type: 'hazard_hit', hazard: 'moving_floor' }, null],
+    [{ type: 'fell', hazard: 'dropping_tiles' }, 'fell'],
+    [{ type: 'frozen' }, 'frozen'],
+    [{ type: 'hesitated' }, 'hesitating'],
+    [{ type: 'ambush_woke' }, 'ambushed'],
+    [{ type: 'wrong_wall' }, 'wrong_wall'],
+    [{ type: 'jumped_over' }, null],
+    [{ type: 'jumped_early' }, null],
+    [null, null],
+  ];
+  for (const [e, k] of cases) assert.equal(quipKeyFor(e), k, JSON.stringify(e));
+});

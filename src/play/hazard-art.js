@@ -5,7 +5,7 @@
 // only reads them, so what you see is what hits you.
 import * as THREE from 'three';
 import { CELL, DIRS } from './grid.js';
-import { hazardSpan, hazardToWorld, sawBlades, sawTracks, spikePhase } from './hazards.js';
+import { fakeDoorSide, hazardSpan, hazardToWorld, sawBlades, sawTracks, spikePhase } from './hazards.js';
 
 const HALF = CELL / 2;
 const TILE_DEPTH = 1.5; // matches hazards.js: two tiles per cell
@@ -306,9 +306,7 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
   function fakeDoorway(h, group) {
     const [ci, cj] = h.cells[0];
     const { di, dj } = DIRS[h.dir];
-    const side = [...h.id].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 2 ? 1 : -1;
-    const px = -dj * side;
-    const pz = di * side;
+    const { px, pz } = fakeDoorSide(h); // the same wall the rules test for a bump
     const cx = ci * CELL;
     const cz = cj * CELL;
     const face = HALF - 0.2; // the wall box is 0.4 thick, centred on the cell edge

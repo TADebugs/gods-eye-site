@@ -523,3 +523,40 @@ test('art clocks match the rules: spikes are up exactly when they hit, the blade
   }
   assert.ok(h);
 });
+
+// ---- Task 11: early jumps and the fake doorway -----------------------------
+import { earlyJump, fakeDoorSide } from '../src/play/hazards.js';
+
+test('earlyJump: taking off 1.5-4 m before a hazard, moving toward it, is early', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'lava', level: 1 }, zero);
+  const stripStart = cellK(c, h.cells[0]) * CELL - 1;
+  const jumpAt = (d, back = false) => {
+    const p = at(c, stripStart - d);
+    const q = at(c, stripStart - d + (back ? 0.2 : -0.2));
+    return earlyJump(level, p.x, p.z, q.x, q.z);
+  };
+  assert.equal(jumpAt(2)?.id, h.id);
+  assert.equal(jumpAt(1.6)?.id, h.id);
+  assert.equal(jumpAt(0.4), null, 'a well-timed jump is not early');
+  assert.equal(jumpAt(6), null, 'too far to be about this trap');
+  assert.equal(jumpAt(2, true), null, 'moving away from it');
+  assert.equal(earlyJump({ hazards: [] }, 0, 0, 0, 0), null);
+});
+
+test('fake doorway: pushing into its wall reports wrong_wall once per bump; the other wall does not', () => {
+  const { level, c } = setup(5);
+  const h = placeHazard(level, c, { type: 'vanishing_wall', level: 1 }, zero);
+  const { px, pz } = fakeDoorSide(h);
+  assert.equal(Math.abs(px) + Math.abs(pz), 1);
+  const centre = toWorld(h.cells[0][0], h.cells[0][1]);
+  const m = createMotion();
+  const step = (off, t) => stepHazards(level, { x: centre.x + px * off, z: centre.z + pz * off }, m, 0.05, t).events.filter((e) => e.type === 'wrong_wall');
+  level.hazardMem = undefined;
+  assert.equal(step(0, 0).length, 0);
+  assert.equal(step(1.1, 50).length, 1);
+  assert.equal(step(1.12, 100).length, 0, 'still pressing: once');
+  assert.equal(step(0, 150).length, 0);
+  assert.equal(step(1.1, 200).length, 1, 'a second bump counts again');
+  assert.equal(step(-1.1, 250).length, 0, 'the plain wall opposite');
+});

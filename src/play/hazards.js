@@ -127,13 +127,57 @@ export function stepHazards(level, player, motion, dt, now) {
   for (const h of hazards) {
     const f = frame(h);
     const ctx = {
-      f, air, dt, now, speed, motion, out,
+      f, air, dt, now, speed, motion, out, player,
       s: sOf(f, player.x, player.z), lat: latOf(f, player.x, player.z),
       ps: sOf(f, prev.x, prev.z), plat: latOf(f, prev.x, prev.z),
     };
-    ({ lava: stepLava, moving_floor: stepFloor, spikes: stepSpikes, saw: stepSaw, dropping_tiles: stepTiles }[h.type])?.(h, ctx);
+    ({ lava: stepLava, moving_floor: stepFloor, spikes: stepSpikes, saw: stepSaw, dropping_tiles: stepTiles, vanishing_wall: stepFakeDoor }[h.type])?.(h, ctx);
   }
   return out;
+}
+
+// The fake doorway is painted on one side wall of its cell: the unit vector
+// (px, pz) from the cell centre toward that wall. hazard-art.js draws it there.
+export function fakeDoorSide(h) {
+  const { di, dj } = DIRS[h.dir];
+  const side = [...h.id].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 2 ? 1 : -1;
+  return { px: -dj * side || 0, pz: di * side || 0 };
+}
+
+// Walking into the fake doorway: the player presses against its wall within
+// the arch's width. One wrong_wall per bump; stepping away re-arms it.
+const DOOR_PRESS = 1.0; // metres from the cell centre toward the wall (the player stops at 1.15)
+const DOOR_HALF_WIDTH = 1.0;
+function stepFakeDoor(h, { out, player: p }) {
+  const st = h.state;
+  const c = toWorld(h.cells[0][0], h.cells[0][1]);
+  const { px, pz } = fakeDoorSide(h);
+  const { di, dj } = DIRS[h.dir];
+  const toWall = (p.x - c.x) * px + (p.z - c.z) * pz;
+  const along = (p.x - c.x) * di + (p.z - c.z) * dj;
+  const pressing = toWall >= DOOR_PRESS && Math.abs(along) <= DOOR_HALF_WIDTH;
+  if (pressing && !st.bumped) out.events.push({ type: 'wrong_wall', hazard: h });
+  st.bumped = pressing;
+}
+
+// A jump that takes off well before a trap: within the trap's corridor,
+// moving toward it, 1.5-4 m before its near edge (lava: the strip's edge).
+// A jump at walking speed covers ~2.8 m, so from 1.5 m out a 2 m strip is
+// already too far to clear. Returns the hazard, or null.
+export const EARLY_JUMP_M = 1.5;
+const EARLY_JUMP_MAX_M = 4;
+export function earlyJump(level, x, z, prevX, prevZ) {
+  for (const h of level?.hazards ?? []) {
+    if (h.type === 'vanishing_wall') continue;
+    const f = frame(h);
+    if (!inCorridor(latOf(f, x, z))) continue;
+    const s = sOf(f, x, z);
+    if (s - sOf(f, prevX, prevZ) <= 0) continue; // not moving toward it
+    const near = h.type === 'lava' ? kFirst(h) * CELL - LAVA_STRIP / 2 : rangeS(h)[0];
+    const d = near - s;
+    if (d >= EARLY_JUMP_M && d <= EARLY_JUMP_MAX_M) return h;
+  }
+  return null;
 }
 
 const hit = (out, h, amount) => { out.damage += amount; out.events.push({ type: 'hazard_hit', hazard: h }); };

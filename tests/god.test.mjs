@@ -195,3 +195,53 @@ test('on levels 1-2 the way-up road is never trapped', () => {
     }
   }
 });
+
+// ---- Task 11: habits, Lucifer's quips and the crack ------------------------
+import { STAND_IN_QUIPS, crackFor, CRACK_LINES } from '../src/play/lucifer.js';
+
+const QUIP_KEYS = ['took_road', 'burned', 'fell', 'cut', 'spiked', 'frozen', 'hesitating', 'ambushed', 'wrong_wall'];
+const sideRoute = (plan, s) => plan.fork.routes.find((r) => r.exit.endsWith(`.${s}`));
+
+test('habits: on a side-by-side fork the stand-in traps the side the player usually picks', () => {
+  const level = sample();
+  for (const [roads, fav, other] of [[{ left: 4, right: 0 }, 'L', 'R'], [{ left: 0, right: 4 }, 'R', 'L']]) {
+    let seen = 0;
+    for (const lvl of [1, 3, 6]) {
+      for (let seed = 1; seed <= 60; seed++) {
+        const state = stateAt(level, toCell(0, 0), { level: lvl, habits: { roads, nearer_road: 2, jumps_early: false } });
+        const plan = standIn(state, mulberry32(seed));
+        if (plan.fork?.layout !== 'side_by_side') continue;
+        seen++;
+        assert.ok(sideRoute(plan, fav).hazard, `level ${lvl} seed ${seed}: favoured side ${fav} untrapped`);
+        if (lvl < 5) assert.equal(sideRoute(plan, other).hazard, null, `level ${lvl} seed ${seed}: other side trapped`);
+      }
+    }
+    assert.ok(seen >= 10, `side-by-side forks seen: ${seen}`);
+  }
+});
+
+test('the stand-in returns lucifer_quips: one question per key, from its pool', () => {
+  const level = sample();
+  for (const extra of [{}, { fork_open: true }]) {
+    for (const seed of seeds) {
+      const plan = standIn(stateAt(level, toCell(0, 0), extra), mulberry32(seed));
+      assert.ok(plan.lucifer_quips && typeof plan.lucifer_quips === 'object');
+      for (const k of QUIP_KEYS) {
+        const q = plan.lucifer_quips[k];
+        assert.equal(typeof q, 'string', k);
+        assert.ok(q.endsWith('?'), `${k}: ${q}`);
+        assert.ok(STAND_IN_QUIPS[k].includes(q), `${k}: ${q}`);
+      }
+    }
+  }
+});
+
+test('crack_due: the stand-in asks the crack line on that look, and only then', () => {
+  const level = sample();
+  for (const seed of seeds) {
+    assert.equal(standIn(stateAt(level, toCell(0, 0), { level: 4, crack_due: true }), mulberry32(seed)).lucifer_question, crackFor(4));
+    assert.equal(standIn(stateAt(level, toCell(0, 0), { level: 8, crack_due: true, fork_open: true }), mulberry32(seed)).lucifer_question, crackFor(8));
+    assert.ok(!CRACK_LINES.includes(standIn(stateAt(level, toCell(0, 0), { level: 4, crack_due: false }), mulberry32(seed)).lucifer_question));
+    assert.ok(!CRACK_LINES.includes(standIn(stateAt(level, toCell(0, 0), { level: 5, crack_due: true }), mulberry32(seed)).lucifer_question));
+  }
+});

@@ -444,3 +444,13 @@ test('unfoundBlocks: an unfound hidden road\'s blocks until it is found or the f
   commitIfEntered(level, cellAtDepth(level, shown, 2)); // the hidden road is sealed away
   assert.equal(unfoundBlocks(level).size, 0);
 });
+
+// ---- Task 11: which side a road is on -------------------------------------
+import { roadSide } from '../src/play/forks.js';
+
+test('roadSide: split-wall roads are left/right as seen facing that wall; others have none', () => {
+  assert.equal(roadSide('B1.N.L'), 'left');
+  assert.equal(roadSide('B3.E.R'), 'right');
+  assert.equal(roadSide('B1.N'), null);
+  assert.equal(roadSide(undefined), null);
+});

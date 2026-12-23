@@ -14,15 +14,18 @@ export function createEventLog() {
 const hazardName = (h) => (typeof h === 'string' ? h : h?.type ?? 'unknown');
 
 // forkLog entries (main.js): { forkId, layout, chosen: 'A'|'B' (A = nearer road),
-// hidden_found, side?: 'left'|'right', ... }. `side` is read from the entry, or
-// from a took_road event carrying { fork, side }.
+// by: 'player'|'god', hidden_found, side?: 'left'|'right', ... }. `side` is read
+// from the entry, or from a took_road event carrying { fork, side }. Only the
+// player's own choices between two roads count as road habits: a forced road
+// or a road GOD kept after sealing the other says nothing about the player.
 export function habits(forkLog = [], eventLog = createEventLog()) {
   const events = eventLog.all();
   const sideOf = (f) => f.side ?? events.find((e) => e.type === 'took_road' && e.fork === f.forkId)?.side;
   const out = { roads: { left: 0, right: 0 }, nearer_road: 0, hidden_found: 0, hidden_missed: 0, jumps_early: false, hazards_hit: {} };
   for (const f of forkLog) {
-    if (f.chosen === 'A') out.nearer_road++;
-    if (f.layout === 'side_by_side') {
+    const chose = f.layout !== 'forced' && f.by !== 'god';
+    if (chose && f.chosen === 'A') out.nearer_road++;
+    if (chose && f.layout === 'side_by_side') {
       const s = sideOf(f);
       if (s === 'left' || s === 'right') out.roads[s]++;
     }
@@ -104,7 +107,8 @@ export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) 
     load(planQuips) {
       plan = {};
       if (!planQuips || typeof planQuips !== 'object') return;
-      for (const [k, v] of Object.entries(planQuips)) {
+      for (const [k, raw] of Object.entries(planQuips)) {
+        const v = typeof raw === 'string' ? [raw] : raw; // the API sends one string per key
         if (!Array.isArray(v)) continue;
         plan[k] = v
           .filter((l) => typeof l === 'string')
@@ -121,6 +125,19 @@ export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) 
       return line;
     },
   };
+}
+
+// Which quip a game event calls for (null: none). Events are main.js's log
+// entries; hazard is a type string or a hazard object.
+const QUIP_FOR = {
+  took_road: 'took_road', fell: 'fell', frozen: 'frozen', hesitated: 'hesitating',
+  ambush_woke: 'ambushed', wrong_wall: 'wrong_wall',
+};
+const QUIP_FOR_HIT = { lava: 'burned', saw: 'cut', spikes: 'spiked' };
+export function quipKeyFor(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.type === 'hazard_hit') return QUIP_FOR_HIT[hazardName(e.hazard)] ?? null;
+  return QUIP_FOR[e.type] ?? null;
 }
 
 export const CRACK_LINES = [
