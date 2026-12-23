@@ -6,7 +6,7 @@ import {
 } from './forks.js';
 import { createEnemies, RULES } from './enemies.js';
 import { loadModels, whiten } from './models.js';
-import { askGod, BREAKER_START, CADENCE, liveOutcome, nextLiveAllowed } from './god.js';
+import { askGod, BREAKER_START, CADENCE, liveOutcome, nextLiveAllowed, planClock } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, shiftHazards, stepHazards } from './hazards.js';
 import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
@@ -85,7 +85,8 @@ const later = (fn, ms) => setTimeout(scheduleForLevel(levelEpoch, fn), ms);
 // element and is replaced, not stacked. They run off the frame clock instead
 // of setTimeout, so nothing can fire stale or leave a line stuck on screen.
 const uiTimers = new Map(); // key -> { at, fn }
-function uiAfter(key, ms, fn) { uiTimers.set(key, { at: performance.now() + ms, fn }); }
+// Timed from the pause's start when set during one: resuming moves it on by the pause.
+function uiAfter(key, ms, fn) { uiTimers.set(key, { at: planClock(pausedAt) + ms, fn }); }
 function tickUi(now) {
   // A Map walk survives deleting the current entry, and a timer set by fn
   // lands at the end with a later time: no copy of the map every frame.
@@ -410,6 +411,7 @@ async function look(now, reason) {
   if (gone()) { looking = false; return; }
   quipper.load(plan.lucifer_quips); // this moment's lines; missing keys fall back to the pool
 
+  // A plan that lands during a pause is built on the pause's clock (planClock).
   const applied = executePlan(plan, now);
   const entry = {
     at: Math.round((performance.now() - run.startedAt) / 1000), level: run.number, views, plan, applied,
@@ -426,14 +428,14 @@ async function look(now, reason) {
 
   setText('intent', plan.intent, 6500);
   // A booby trap's taunt that just landed keeps the line; the question follows it.
-  const wait = tauntUntil - performance.now();
+  const wait = tauntUntil - planClock(pausedAt);
   if (wait > 0) uiAfter('text:lucifer', wait, () => { if (epoch === levelEpoch.value) setText('lucifer', plan.lucifer_question, 9000); });
   else setText('lucifer', plan.lucifer_question, 9000);
-  quietUntil = performance.now() + (state.crack_due ? 9000 : 4000);
+  quietUntil = planClock(pausedAt) + (state.crack_due ? 9000 : 4000);
   $('eye').classList.remove('looking');
   hudText('eye-label', plan.source === 'live' ? 'GOD HAS DECIDED' : 'GOD HAS DECIDED · STAND-IN');
   drawMap(true);
-  nextLookAt = performance.now() + CADENCE.everyMs;
+  nextLookAt = planClock(pausedAt) + CADENCE.everyMs;
   looking = false;
 }
 
@@ -672,7 +674,7 @@ function wayUpHere() {
 function executePlan(plan, lookAt = performance.now()) {
   const level = run.level;
   const applied = [];
-  const now = performance.now();
+  const now = planClock(pausedAt); // the pause's start if the plan landed during one
   const cell = toCell(player.x, player.z);
   // The way up is earned, never given early (kill quota or timeout).
   const earned = mustOpenWayUp(lookAt) && !level.wayUp;

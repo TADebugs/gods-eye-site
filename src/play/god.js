@@ -14,6 +14,15 @@ export const CADENCE = {
   liveLooksPerRun: 20,
 };
 
+// The clock a landed plan is built on. A look's capture and call keep running
+// through a pause (fetch and timers don't stop in a hidden tab), so a plan can
+// land while the game is paused. Everything it starts (statues rising, pending
+// spawns, the fork's hesitation, the next look) is then timed from the moment
+// the pause began, and resuming moves it all on by the pause, exactly once.
+export function planClock(pausedAt, wallNow = performance.now()) {
+  return pausedAt ?? wallNow;
+}
+
 // GOD's call to the live model never waits more than this; then the stand-in plans the look.
 export const GOD_TIMEOUT_MS = 10000;
 
