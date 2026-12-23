@@ -1,0 +1,127 @@
+// Lucifer: the event log, the player's habits and the lines he speaks between
+// God's looks. Pure data; no three.js, no DOM. He only ever asks questions,
+// and only about the player's choices.
+
+export function createEventLog() {
+  const list = [];
+  return {
+    push(e) { list.push(e); },
+    since(t) { return list.filter((e) => e.t >= t); },
+    all() { return list.slice(); },
+  };
+}
+
+const hazardName = (h) => (typeof h === 'string' ? h : h?.type ?? 'unknown');
+
+// forkLog entries (main.js): { forkId, layout, chosen: 'A'|'B' (A = nearer road),
+// hidden_found, side?: 'left'|'right', ... }. `side` is read from the entry, or
+// from a took_road event carrying { fork, side }.
+export function habits(forkLog = [], eventLog = createEventLog()) {
+  const events = eventLog.all();
+  const sideOf = (f) => f.side ?? events.find((e) => e.type === 'took_road' && e.fork === f.forkId)?.side;
+  const out = { roads: { left: 0, right: 0 }, nearer_road: 0, hidden_found: 0, hidden_missed: 0, jumps_early: false, hazards_hit: {} };
+  for (const f of forkLog) {
+    if (f.chosen === 'A') out.nearer_road++;
+    if (f.layout === 'side_by_side') {
+      const s = sideOf(f);
+      if (s === 'left' || s === 'right') out.roads[s]++;
+    }
+    if (f.layout === 'one_hidden') f.hidden_found ? out.hidden_found++ : out.hidden_missed++;
+  }
+  for (const e of events) {
+    if (e.type === 'hazard_hit') {
+      const n = hazardName(e.hazard);
+      out.hazards_hit[n] = (out.hazards_hit[n] ?? 0) + 1;
+    }
+  }
+  out.jumps_early = events.filter((e) => e.type === 'jumped_early').length >= 2;
+  return out;
+}
+
+export const STAND_IN_QUIPS = {
+  took_road: [
+    'You chose that road. Did anything about it suggest a reason?',
+    'The nearer road again, or was that a coin?',
+    'Was the other road really so much worse?',
+    'Does choosing quickly count as choosing well?',
+  ],
+  burned: [
+    'Did the glow on the floor mean nothing to you?',
+    'Lava is bright. Was that not enough of a hint?',
+    'Do you ever look down before you step?',
+    'Was jumping an option you forgot you had?',
+  ],
+  fell: [
+    'Was the floor not trustworthy, or were you not looking?',
+    'Did you check which tiles were whole?',
+    'Is falling a habit or a strategy?',
+    'How far down did you expect that to go?',
+  ],
+  cut: [
+    'Did you hear it humming, or only see it?',
+    'A blade that swings. Did you time it, or hope?',
+    'Was running through it the plan all along?',
+    'Is it brave to ignore the rhythm?',
+  ],
+  spiked: [
+    'Did the floor not look a little too tidy?',
+    'Do you step where it looks safest, always?',
+    'Was that pattern invisible, or just inconvenient?',
+    'Who told you those tiles were quiet?',
+  ],
+  frozen: [
+    'Was looking at it really your best idea?',
+    'Does it help to meet its eyes?',
+    'Why does it freeze you, and why do you keep looking?',
+    'Did you need to see it to know it was there?',
+  ],
+  hesitating: [
+    'Are you waiting for the door to decide for you?',
+    'Does standing still feel like progress?',
+    'What exactly are you hoping changes if you wait?',
+    'Is this the part where you think it through?',
+  ],
+  ambushed: [
+    'Did the quiet room not seem suspicious?',
+    'Was an empty room ever really empty?',
+    'Why do you trust a door that closes behind you?',
+    'Did you count how many were sleeping?',
+  ],
+  wrong_wall: [
+    'Did you expect every wall to be solid?',
+    'Was it the wall that lied, or your hands?',
+    'Do you test the walls, or only lean on them?',
+    'That doorway looked wrong. Did you not think so?',
+  ],
+};
+
+export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) {
+  let plan = {};
+  const used = new Set();
+  let last = -Infinity;
+  const take = (list) => (list ?? []).find((l) => !used.has(l));
+  return {
+    load(planQuips) {
+      plan = planQuips && typeof planQuips === 'object' ? planQuips : {};
+    },
+    say(eventType, now) {
+      if (now - last < minGapMs) return null;
+      const line = take(plan[eventType]) ?? take(pools[eventType]);
+      if (!line) return null;
+      used.add(line);
+      last = now;
+      return line;
+    },
+  };
+}
+
+export const CRACK_LINES = [
+  'Has anyone ever asked why it watches you so closely?',
+  'The last one stood exactly there. Did you not wonder where they went?',
+  'Why do you suppose the way up keeps moving?',
+];
+
+export function crackFor(level) {
+  if (!Number.isInteger(level) || level < 4 || level % 4 !== 0) return null;
+  return CRACK_LINES[(level / 4 - 1) % CRACK_LINES.length];
+}
