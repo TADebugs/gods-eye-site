@@ -3,7 +3,10 @@
 // slashes, 1.5 s, a 4 px blur. Red angel: bigger red slashes with black cores
 // and edges, 2.2 s, a 6 px blur. The blur eases back to sharp over 1 s. It is
 // drawn by the post chain's grade shader (options.shaderBlur(px) returns true
-// when it took it); on Low, with no post chain, the canvas gets a CSS blur.
+// when it took it). On Low (every phone), with no post chain, a dark vignette
+// over the canvas stands in: only its opacity changes, which the compositor
+// does for free, where a CSS blur on the full-screen WebGL canvas costs a
+// full-viewport filter pass every frame of a melee.
 // Fades and the blur are driven from the frame loop (update), so they still
 // run when reduced motion turns CSS animation off; reduced motion halves the blur.
 const SVG = 'http://www.w3.org/2000/svg';
@@ -13,6 +16,7 @@ export const CLAW = {
 };
 const MAX_SETS = 3;
 const BLUR_MS = 1000;
+const DIM_PER_PX = 0.09; // the vignette's opacity per px of blur it stands in for (6 px: 0.54)
 
 // A tapered, slightly bowed slash across a 100x100 box: a lens between two curves.
 function slashPath(y, w, bow, drop) {
@@ -22,10 +26,17 @@ function slashPath(y, w, bow, drop) {
 export function createClaws(layer, canvas, { reduced = () => false, random = Math.random, shaderBlur = () => false } = {}) {
   let sets = [];
   let blur = null; // { at, px }
-  let cssBlur = ''; // what the canvas's filter was last set to
+  const dim = document.createElement('div');
+  dim.className = 'claw-dim';
+  Object.assign(dim.style, {
+    position: 'absolute', inset: '0', opacity: '0', willChange: 'opacity',
+    background: 'radial-gradient(ellipse at 50% 50%, #0000 18%, #000000d9 100%)',
+  });
+  layer.append(dim);
+  let dimWas = '0'; // what the vignette's opacity was last set to
   const setBlur = (px) => {
-    const css = !shaderBlur(px) && px > 0 ? `blur(${px.toFixed(2)}px)` : '';
-    if (css !== cssBlur) canvas.style.filter = cssBlur = css;
+    const o = !shaderBlur(px) && px > 0 ? Math.min(0.6, px * DIM_PER_PX).toFixed(2) : '0';
+    if (o !== dimWas) dim.style.opacity = dimWas = o;
   };
 
   function hit(kind, now) {
@@ -86,5 +97,6 @@ export function createClaws(layer, canvas, { reduced = () => false, random = Mat
     setBlur(0);
   }
 
-  return { hit, update, clear, get count() { return sets.length; } };
+  // blurring: a hit's blur (or its stand-in) is on screen; auto quality doesn't judge those frames.
+  return { hit, update, clear, get count() { return sets.length; }, get blurring() { return blur !== null; } };
 }

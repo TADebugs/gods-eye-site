@@ -1690,6 +1690,7 @@ let monitorHold = false; // debug: the monitor is being fed synthetic frames
 let feedClock = 0;
 function sampleFrame(now, dtMs, workMs) {
   if (quality.chosen || !playing || pausedAt !== null || monitorHold) return;
+  if (claws.blurring) return; // a hit's blur is the hit's cost, not the scene's
   applyStep(monitorFrame(monitor, now, dtMs, workMs));
 }
 
