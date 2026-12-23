@@ -11,15 +11,30 @@ God's Eye is a Unity game where an AI is the architect and ruler of the dungeon.
 - GOD answers with a JSON plan: corridors and rooms to raise, exits to seal, angels to send, the torch and fog mood, and when the way up appears. The page validates every order against the grid before building it.
 - **LUCIFER** sees the same frames but may only ask questions. His question appears as a subtitle.
 - **The Covenant** keeps GOD fair: destroy enough of his enemies on a level (4 on level 1, one more per level, up to 8) or survive 3 minutes, and he must open the way up. He can never give it early, and he can never seal the last open exit.
+- **Forks:** GOD can split the way into two roads (side by side or one hidden). Dither too long and he seals one for you; some rooms hold sleeping statues that wake when you walk in.
+- **Traps** in corridors (lava, saws, spikes, moving floors, dropping tiles) and hidden **booby traps** (trapdoors, darts, springs, a decoy way up, a ceiling that drops behind you). When one springs, LUCIFER taunts you with a question.
+- **Four themed dungeons**, one per level in turn: the Crypt, the Flooded Halls, the Checkered Void and the Foundry, each with its own textures, props, lighting and trap set. The cycle repeats harder.
 - Climb as high as you can. When you die, the recap shows every look GOD took, what he saw, and what he decided.
+
+## Controls
+
+| | Keyboard and mouse | Touch |
+|---|---|---|
+| Move | W A S D or arrow keys (Q / E turn) | arrow pad |
+| Look | drag | drag |
+| Jump | Space | JUMP |
+| Strike | Enter, click or F | STRIKE |
+| Bigger map | M | |
 
 ## Enemies
 
 | | Damage | Behaviour |
 |---|---|---|
-| White angel | 2 HP | Chases you, weeps into its hands |
-| Red angel | 5 HP | Freezes you for 3 s if you meet its eyes |
+| White angel | 2 HP | A weeping stone statue that hunts you; black claw marks when it hits |
+| Red angel | 5 HP | Arrives disguised as a white angel. When it sees you it stops, lowers its hands and turns blood red, then freezes you for 3 s (the first one in a run also holds your gaze while it turns). After that, meeting its eyes freezes you again. Red claw marks and blurred vision when it hits |
 | White fox | none | Flees; catch it within 60 s for a full heal, or it summons an angel |
+
+The angels are one model built in Blender for this site (`tools/build_angel.py`), with two hand poses, a wing flap and baked ambient occlusion. Waiting angels stand frozen as statues and shudder awake.
 
 ## How it is built
 
@@ -29,6 +44,13 @@ God's Eye is a Unity game where an AI is the architect and ruler of the dungeon.
 - `src/play/grid.js`: the level model (3 m cells, exits, collision, line of sight, BFS) and the Covenant checks.
 
 Cost: about $0.0004 per look with Haiku, under one cent per visitor run.
+
+## Credits
+
+- **Angels:** modelled in Blender for this site (`tools/build_angel.py`, `public/assets/models/angel.glb`).
+- **Fox:** the Khronos glTF sample Fox. Model by PixelMannen (CC0); rigging and animation by tomkranis (CC-BY 4.0); glTF conversion by AsoboStudio and scurest (CC-BY 4.0).
+- **Textures and props:** Poly Haven (CC0).
+- Full list with links: [ASSET-CREDITS.md](ASSET-CREDITS.md).
 
 ## Run locally
 
