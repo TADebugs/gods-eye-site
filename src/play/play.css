@@ -115,6 +115,57 @@ header button { border: 1px solid #ffffff40; background: #101a18aa; color: #f1ea
   .frames figure { width: 110px; }
 }
 
+/* ---- Narrow screens (phones held upright, 520 px and under) ----
+   The eye panel and one capture frame stack on the left, a small map on the
+   right (tap it, or M, to enlarge), and GOD's line gets its own row below
+   them, full width, so nothing covers it. Desktop never matches. */
+@media (max-width: 520px) {
+  header { height: 56px; }
+  .brand span { display: none; }
+  .level { flex: 1; margin: 0 10px; font-size: 9px; letter-spacing: .1em; text-align: center; }
+  .level-theme { display: none; }
+  header button { padding: 8px 9px; font-size: 9px; }
+  .eye { top: 64px; gap: 8px; padding: 7px 9px 7px 7px; max-width: calc(94vw - 108px); }
+  .eye > div { min-width: 0; }
+  .eye-icon { width: 26px; height: 16px; flex: none; }
+  .eye-label, .eye-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .eye-label { font-size: 9px; letter-spacing: .1em; }
+  .eye-sub { font-size: 9px; letter-spacing: .02em; margin-top: 3px; }
+  .frames { top: 116px; }
+  .frames figure:first-child { display: none; }
+  .frames figure { width: 92px; }
+  .frames figcaption { font-size: 8px; padding: 3px 5px; }
+  .minimap { top: 64px; width: 100px; padding: 6px; cursor: pointer; }
+  .minimap .map-head span:first-child { display: none; }
+  .minimap.big { width: 90vw; }
+  .intent { top: 204px; max-width: 92vw; width: 92vw; font-size: 12px; letter-spacing: .04em; line-height: 1.45; }
+}
+/* ---- Phones held sideways (short screens) ---- */
+@media (max-height: 480px) {
+  header { height: 44px; }
+  .eye { top: 50px; gap: 8px; padding: 6px 9px 6px 7px; max-width: 240px; }
+  .eye > div { min-width: 0; }
+  .eye-icon { width: 26px; height: 16px; flex: none; }
+  .eye-label, .eye-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .eye-label { font-size: 9px; letter-spacing: .1em; }
+  .eye-sub { font-size: 9px; letter-spacing: .02em; margin-top: 3px; }
+  .frames { top: 96px; }
+  .frames figure:first-child { display: none; }
+  .frames figure { width: 96px; }
+  .frames figcaption { font-size: 8px; padding: 3px 5px; }
+  .minimap { top: 50px; width: 104px; padding: 6px; cursor: pointer; }
+  .minimap .map-head span:first-child { display: none; }
+  .minimap.big { width: min(520px, 90vw, calc(100vh - 80px)); }
+  /* Between the eye panel and the map, on the same row. */
+  .intent { top: 50px; max-width: calc(94vw - 2 * 252px); width: calc(94vw - 2 * 252px); font-size: 12px; letter-spacing: .04em; line-height: 1.4; }
+}
+@media (pointer: coarse) and (max-height: 480px) {
+  /* The thumbs own the bottom corners: health sits above the stick, Lucifer between the thumbs. */
+  .hp { bottom: 168px; }
+  .bar { width: 130px; }
+  .lucifer { bottom: 16px; width: calc(100vw - 2 * 215px); font-size: 14px; }
+}
+
 .intro, .recap { position: fixed; z-index: 5; inset: 0; overflow-y: auto; }
 .intro { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; padding: 90px 9% 60px; background: linear-gradient(90deg, #040807f5 0%, #040807d4 55%, #04080788 100%); transition: opacity .6s; }
 .intro.gone { opacity: 0; pointer-events: none; }

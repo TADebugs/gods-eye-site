@@ -196,7 +196,10 @@ let dipStartedAt = -Infinity;
 function updateLevelHud() {
   const need = KILLS_TO_CLEAR(run.number);
   const done = run.level?.wayUp ? 'REACH THE GREEN LIGHT' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
-  $('level').textContent = `LEVEL ${run.number} · ${theme.name.toUpperCase()} · ${done}`;
+  // Three parts so a phone can drop the theme name (play.css) and keep the line on one row.
+  hudText('level-n', `LEVEL ${run.number}`);
+  hudText('level-theme', ` · ${theme.name.toUpperCase()}`);
+  hudText('level-goal', ` · ${done}`);
 }
 
 function startLevel(number) {
@@ -1255,6 +1258,9 @@ let mapRefs = null; // { player, layer, dots: [{ el, cx, cy, cls, on }], transfo
 function drawMap(force) {
   if (force) mapDirty = true;
 }
+// M (or a tap on the map, the way phones enlarge it) toggles the big map.
+function toggleMap() { document.querySelector('.minimap').classList.toggle('big'); }
+document.querySelector('.minimap').addEventListener('click', toggleMap);
 function mapSignature(level) {
   let s = `${level.blocks.length}|${level.wayUp ? `${level.wayUp.i},${level.wayUp.j}` : '-'}|`;
   for (const b of level.blocks) for (const e of b.exits) s += e.state[0] + (e.hidden ? 'h' : '');
@@ -1497,7 +1503,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Meta') { keys.clear(); return; }
   const k = keyFromCode(e.code);
   if (!k || e.metaKey || e.ctrlKey) return; // browser shortcuts; Cmd also swallows keyups
-  if (k === 'map') { document.querySelector('.minimap').classList.toggle('big'); return; }
+  if (k === 'map') { if (!menuOpen() && $('recap').hidden) toggleMap(); return; } // not behind the intro or the recap
   if (!playing) return;
   if (k === 'jump' || k === 'strike') {
     // A focused button, link or field keeps Space and Enter for itself.
