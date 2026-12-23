@@ -71,7 +71,7 @@ const LEVEL_TIMEOUT_MS = 180000;
 
 function updateLevelHud() {
   const need = KILLS_TO_CLEAR(run.number);
-  const done = run.level?.wayUp ? 'THE WAY UP IS OPEN' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
+  const done = run.level?.wayUp ? 'REACH THE GREEN LIGHT' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
   $('level').textContent = `LEVEL ${run.number} · ${done}`;
 }
 

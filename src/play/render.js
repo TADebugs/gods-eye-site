@@ -1,5 +1,5 @@
 // Everything three.js: renderer, lights, the meshes for GOD's blocks (which
-// rise out of the dark when built), exit markers, the way up, the player's
+// rise out of the dark when built), exit markers, the green goal pad, the player's
 // body (only GOD's camera sees it) and the two-camera capture.
 import * as THREE from 'three';
 import { CELL, DIRS, isOpen } from './grid.js';
@@ -40,8 +40,8 @@ export function createRenderer(canvas) {
     seam: new THREE.MeshBasicMaterial({ color: 0xffc36e }),
     sealed: new THREE.MeshStandardMaterial({ color: 0x2a1410, roughness: 0.9, emissive: 0x3a0804, emissiveIntensity: 0.6 }),
     flame: new THREE.MeshBasicMaterial({ color: 0xffa04c }),
-    step: new THREE.MeshStandardMaterial({ color: 0xd9e8c4, emissive: 0x6dff9c, emissiveIntensity: 0.35, roughness: 0.5 }),
-    beam: new THREE.MeshBasicMaterial({ color: 0x9dffb0, transparent: true, opacity: 0.18, depthWrite: false, side: THREE.DoubleSide }),
+    step: new THREE.MeshBasicMaterial({ color: 0x19c95a }),
+    beam: new THREE.MeshBasicMaterial({ color: 0x3dff7d, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide }),
   };
 
   const world = new THREE.Group();
@@ -156,22 +156,24 @@ export function createRenderer(canvas) {
     blockMeshes.set(block.id, { group, born: old.born });
   }
 
+  // The goal: a glowing green pad on the floor. Step on it to climb.
   function setWayUp(wayUp) {
     if (wayUpMesh) { scene.remove(wayUpMesh); wayUpMesh = null; }
     if (!wayUp) return;
     const g = new THREE.Group();
-    for (let s = 0; s < 6; s++) {
-      const step = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.22, 0.5), mat.step);
-      step.position.set(0, 0.12 + s * 0.42, 0.9 - s * 0.36);
-      g.add(step);
-    }
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 1.2, WALL_H, 24, 1, true), mat.beam);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 2.2), mat.step);
+    pad.position.y = 0.03;
+    const ring = new THREE.Mesh(new THREE.RingGeometry(1.25, 1.45, 4, 1), new THREE.MeshBasicMaterial({ color: 0x7dffa8, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+    ring.rotation.set(-Math.PI / 2, 0, Math.PI / 4);
+    ring.position.y = 0.08;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, WALL_H, 4, 1, true), mat.beam);
+    beam.rotation.y = Math.PI / 4;
     beam.position.y = WALL_H / 2;
-    const glow = new THREE.PointLight(0x9dffb0, 14, 9, 2);
-    glow.position.y = 2.5;
-    g.add(beam, glow);
+    const glow = new THREE.PointLight(0x3dff7d, 14, 9, 2);
+    glow.position.y = 1.5;
+    g.add(pad, ring, beam, glow);
+    g.userData = { born: performance.now(), pad, ring };
     g.position.set(wayUp.i * CELL, 0, wayUp.j * CELL);
-    g.userData.born = performance.now();
     g.scale.setScalar(0.01);
     scene.add(g);
     wayUpMesh = g;
@@ -201,7 +203,11 @@ export function createRenderer(canvas) {
     if (wayUpMesh) {
       const t = Math.min(1, (now - wayUpMesh.userData.born) / 900);
       wayUpMesh.scale.setScalar(Math.max(0.01, 1 - Math.pow(1 - t, 3)));
-      if (!reduced) wayUpMesh.children[wayUpMesh.children.length - 2].rotation.y = now * 0.0006;
+      if (!reduced) {
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.004);
+        wayUpMesh.userData.ring.scale.setScalar(1 + pulse * 0.12);
+        wayUpMesh.userData.ring.material.opacity = 0.45 + pulse * 0.45;
+      }
     }
     scene.fog.density += (mood.fog - scene.fog.density) * 0.03;
     if (now - lastPool > 250) {
