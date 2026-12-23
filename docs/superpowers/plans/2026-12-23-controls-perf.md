@@ -131,3 +131,13 @@
   - Medium still looks like the game: shots of all four themes.
   - Claw blur still reads.
 - [ ] **Step 6: Commit** `perf(play): quality monitor, lighter post, merged blocks, pooled minimap, cache headers`
+
+---
+
+## Carried from the Task 17 review (binding)
+
+- **Task 20** also fixes:
+  - (a) The forced red reveal must not be lost to a pause or a hidden tab. Pause shifts the reveal's timestamps (or pauses its clock), so on resume the player still sees the hands lower and gets the remaining freeze.
+  - (b) When a revealing angel is removed (strike, `removeInBlocks` seal, clear), lift the hold it set on `freezeUntil`, and don't consume the run's first-reveal flag.
+  - (c) The Enter/Space key handlers skip when `e.target.closest('button, a, input, select, textarea')`, so a focused button still works.
+- **Task 22** also fixes: angel clones from `cloneModel` keep `frustumCulled = false`, so they are drawn behind walls. Give them a bounding sphere sized to the wings plus halo and turn culling back on (the skinned fox can keep culling off). Only robe, hood and wings cast shadows; hands, head, eyes and halo don't.
