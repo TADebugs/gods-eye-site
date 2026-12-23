@@ -29,6 +29,7 @@ export function stepMotion(m, dt, now, { frozen = false } = {}) {
     m.vy = JUMP_SPEED;
     m.grounded = false;
     m.jumpQueuedAt = -Infinity; // consume, so it cannot double-fire
+    m.lastGroundedAt = -Infinity; // coyote is for walking off ledges, not after jumping
     jumped = true;
   };
 

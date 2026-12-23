@@ -90,3 +90,16 @@ test('dt of 0.05 still lands on y=0, never below', () => {
   assert.equal(m.grounded, true);
   assert.equal(m.vy, 0);
 });
+
+test('no double jump within the coyote window after takeoff', () => {
+  const m = createMotion();
+  let now = 1000;
+  queueJump(m, now);
+  assert.equal(stepMotion(m, DT, now).jumped, true);
+  now += 16; stepMotion(m, DT, now);
+  const vy = m.vy;
+  now += 16;
+  queueJump(m, now); // ~32 ms after takeoff
+  assert.equal(stepMotion(m, DT, now).jumped, false);
+  assert.ok(m.vy < vy, 'velocity keeps decaying');
+});
