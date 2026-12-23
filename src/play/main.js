@@ -1632,6 +1632,12 @@ $('help').addEventListener('click', () => {
 });
 $('again').addEventListener('click', () => {
   $('recap').hidden = true;
+  // HOW TO PLAY opened in the 900 ms between death and the recap: the new run
+  // must not play behind it.
+  $('intro').classList.add('gone');
+  $('intro').inert = true;
+  pausedAt = null;
+  $('resume').hidden = true;
   startRun();
   view.focus();
   requestLock();
