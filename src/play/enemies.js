@@ -162,7 +162,7 @@ function angelMesh(look) {
 // The Blender angel (tools/build_angel.py): metric, feet at y = 0, face at
 // y = 1.95, hood crown 2.28 m, facing +Z. Per-variant materials are made once
 // per loaded model and shared by every clone (never disposed per angel).
-const ANGEL_WING_SCALE = 0.85; // the authored ±1.6 m span is wider than a 3 m corridor
+const ANGEL_WING_SCALE = 1; // owner prefers the full authored ±1.6 m span (tips may graze 3 m corridor walls)
 const angelMatCache = new WeakMap();
 function angelMaterials(model, red) {
   let cache = angelMatCache.get(model);
