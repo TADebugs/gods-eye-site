@@ -29,6 +29,7 @@ export async function askGod({ views, state, history, live }) {
 }
 
 const LIMITS = { white: 3, red: 1, fox: 1 };
+const blockOf = (e) => e.id.split('.')[0];
 const wallOf = (id) => id.replace(/\.[LR]$/, '');
 
 // A rule-based GOD used when the live model can't answer. Same output shape.
@@ -48,7 +49,7 @@ export function standIn(state, rng = Math.random) {
 
   const usable = exits
     .filter((e) => e.max_corridor >= 2 && e.distance_m !== null && e.distance_m !== undefined)
-    .sort((a, b) => (b.block === here) - (a.block === here) || a.distance_m - b.distance_m);
+    .sort((a, b) => (blockOf(b) === here) - (blockOf(a) === here) || a.distance_m - b.distance_m);
   const route = (id, exit, ex, extra = {}) => ({
     id,
     exit,

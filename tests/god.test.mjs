@@ -42,19 +42,44 @@ test('the stand-in forks from the nearest exits', () => {
   const level = sample();
   const state = stateAt(level, toCell(0, -9)); // player in the north corridor
   const nearest = [...state.open_exits].filter((e) => e.max_corridor >= 2).sort((a, b) => a.distance_m - b.distance_m)[0];
-  for (const seed of seeds) {
+  const layouts = new Set();
+  for (let seed = 1; seed <= 40; seed++) {
     const plan = standIn(state, mulberry32(seed));
-    assert.ok(plan.fork, 'no fork');
+    const { layout, routes } = plan.fork;
+    layouts.add(layout);
     assert.equal(plan.build.length, 0);
-    assert.ok(plan.fork.routes.length === 2);
-    assert.ok(plan.fork.routes.every((r) => wall(r.exit) === wall(nearest.id) || state.open_exits.some((e) => e.id === r.exit)), `routes ${plan.fork.routes.map((r) => r.exit)}`);
-    assert.ok(plan.fork.routes.some((r) => wall(r.exit) === wall(nearest.id)), 'nearest exit unused');
-    for (const r of plan.fork.routes) {
+    assert.equal(routes.length, 2);
+    assert.equal(wall(routes[0].exit), nearest.id, `first route on ${routes[0].exit}`);
+    if (layout === 'side_by_side') assert.deepEqual(routes.map((r) => r.exit), [`${nearest.id}.L`, `${nearest.id}.R`]);
+    else {
+      assert.notEqual(wall(routes[1].exit), wall(routes[0].exit), 'second route on the same wall');
+      assert.ok(state.open_exits.some((e) => e.id === routes[1].exit));
+    }
+    if (layout === 'one_hidden') assert.equal(routes.filter((r) => r.hidden).length, 1);
+    else assert.ok(routes.every((r) => !r.hidden));
+    for (const r of routes) {
       assert.ok(r.length >= 2 && r.length <= 5);
       assert.ok(r.room_size >= 3 && r.room_size <= 5);
     }
-    if (plan.fork.layout === 'one_hidden') assert.equal(plan.fork.routes.filter((r) => r.hidden).length, 1);
-    if (plan.fork.layout === 'side_by_side') assert.deepEqual(plan.fork.routes.map((r) => r.exit), [`${nearest.id}.L`, `${nearest.id}.R`]);
+  }
+  assert.equal(layouts.size, 3, `layouts seen: ${[...layouts]}`);
+});
+
+test('exits on the player\'s block come first, even when slightly farther', () => {
+  const ex = (id, distance_m) => ({ id, facing: 'N', max_corridor: 5, max_room: 5, distance_m });
+  const state = {
+    open_exits: [ex('B3.E', 2), ex('B1.W', 4), ex('B1.N', 5)],
+    blocks: [],
+    alive: { white: 0, red: 0, fox: 0 },
+    hp: 100,
+    fork_open: false,
+    player: { block: 'B1', near_exit: null },
+    covenant: { must_open_way_up: false },
+  };
+  for (let seed = 1; seed <= 20; seed++) {
+    const { fork } = standIn(state, mulberry32(seed));
+    assert.equal(wall(fork.routes[0].exit), 'B1.W');
+    if (fork.layout !== 'side_by_side') assert.equal(wall(fork.routes[1].exit), 'B1.N');
   }
 });
 
