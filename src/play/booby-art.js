@@ -24,14 +24,15 @@ const flat = (geo) => geo.rotateX(-Math.PI / 2);
 // surfaces() -> { floor, wall, water } the level's shared materials;
 // cutWater(blockId, cells); floorHole(blockId, cell, half) cuts a hole in a
 // block's floor; reduced() -> prefers-reduced-motion; wallH: wall height;
-// noCeiling() -> the theme has no ceiling; envMap for the steel.
+// noCeiling() -> the theme has no ceiling; envMap for the steel; accents: the
+// accent pool's request set (render.js), where the decoy asks for its light.
 export function createBoobyArt(scene, {
   blockY = () => null, surfaces = () => ({ floor: null, wall: null, water: null }), cutWater = () => {}, floorHole = () => {},
-  reduced = () => false, wallH = 5.4, noCeiling = () => false, envMap = null,
+  reduced = () => false, wallH = 5.4, noCeiling = () => false, envMap = null, accents = null,
 } = {}) {
   const root = new THREE.Group();
   scene.add(root);
-  const entries = new Map(); // id -> { b, group, owned, tick, hideable, light, removeAt }
+  const entries = new Map(); // id -> { b, group, owned, tick, hideable, accent, removeAt }
 
   // ---- shared (live as long as the page) ----
   const mat = {
@@ -286,8 +287,9 @@ export function createBoobyArt(scene, {
     };
   }
 
-  // A copy of the way up (render.js setWayUp): pad, ring, beam and light, the
-  // same pulse. Tell: now and then it flickers. Fired: it bleeds red, then fades.
+  // A copy of the way up (render.js setWayUp): pad, ring, beam and light (an
+  // accent request, the way up's colour, reach and priority), the same pulse.
+  // Tell: now and then it flickers. Fired: it bleeds red, then fades.
   function decoy(b, group, owned) {
     const c = boobyCentre(b);
     const g = new THREE.Group();
@@ -307,9 +309,8 @@ export function createBoobyArt(scene, {
     const beam = new THREE.Mesh(beamGeo, beamMat);
     beam.rotation.y = Math.PI / 4;
     beam.position.y = wallH / 2;
-    const light = new THREE.PointLight(0x3dff7d, 14, 9, 2);
-    light.position.y = 1.5;
-    g.add(pad, ring, beam, light);
+    const light = { anchor: g, offset: new THREE.Vector3(0, 1.5, 0), color: new THREE.Color(0x3dff7d), intensity: 14, distance: 9, priority: 1, x: 0, y: 0, z: 0 };
+    g.add(pad, ring, beam);
     g.scale.setScalar(0.01);
     group.add(g);
     const born = performance.now();
@@ -317,7 +318,7 @@ export function createBoobyArt(scene, {
     const red = { pad: new THREE.Color(0xc92a19), ring: new THREE.Color(0xff8a7d), beam: new THREE.Color(0xff3d2d), light: new THREE.Color(0xff2a1a) };
     return {
       hideable: [],
-      light,
+      accent: light,
       tick(now, still, seen) {
         const st = b.state;
         const grow = Math.min(1, (now - born) / 900);
@@ -439,7 +440,8 @@ export function createBoobyArt(scene, {
     const art = BUILD[b.type](b, group, owned);
     group.position.y = blockY(b.blockId) ?? 0;
     root.add(group);
-    entries.set(b.id, { b, group, owned, tick: art.tick, hideable: art.hideable, light: art.light ?? null, removeAt: undefined });
+    entries.set(b.id, { b, group, owned, tick: art.tick, hideable: art.hideable, accent: art.accent ?? null, removeAt: undefined });
+    if (art.accent) accents?.add(art.accent);
     art.tick(performance.now(), reduced(), seen);
   }
 
@@ -447,7 +449,7 @@ export function createBoobyArt(scene, {
     const e = entries.get(id);
     if (!e) return;
     root.remove(e.group);
-    e.light?.dispose();
+    if (e.accent) accents?.delete(e.accent);
     for (const o of e.owned) o.dispose();
     entries.delete(id);
   }
@@ -482,7 +484,20 @@ export function createBoobyArt(scene, {
     return e.b.state.fired ? [] : e.hideable;
   });
 
-  return { add, remove, update, clear, hiddenObjects, get count() { return entries.size; } };
+  // For the shader warm-up (render.js warm): a decoy as it stands and one
+  // fading after it fired (its pad turns transparent then), never shown. The
+  // caller keeps them, so their programs outlive every real decoy.
+  function samples() {
+    return [false, true].map((fired) => {
+      const group = new THREE.Group();
+      const now = performance.now();
+      const b = { id: 'warm', type: 'decoy_up', cell: [0, 0], dir: 'N', state: fired ? { fired: true, firedAt: now - 1000 } : { fired: false } };
+      decoy(b, group, []).tick(now, false, null);
+      return group;
+    });
+  }
+
+  return { add, remove, update, clear, hiddenObjects, samples, get count() { return entries.size; } };
 }
 
 // Rough stones: low-poly solids of unit size with every corner pushed in or

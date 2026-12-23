@@ -6,7 +6,7 @@ import {
 } from './forks.js';
 import { createEnemies, RULES } from './enemies.js';
 import { loadModels, whiten } from './models.js';
-import { askGod, CADENCE } from './god.js';
+import { askGod, BREAKER_START, CADENCE, liveOutcome, nextLiveAllowed } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, shiftHazards, stepHazards } from './hazards.js';
 import { hazardLevelFor, roomProps, themeFor, trapLevel } from './themes.js';
@@ -49,6 +49,12 @@ let playing = false;
 // null while it runs. Resuming moves the game's clocks on by the pause.
 let pausedAt = null;
 let looking = false;
+let pauses = 0; // pauses so far: a GOD call that timed out across one isn't held against the gateway
+// The breaker on live GOD calls (god.js): while the gateway fails, the next
+// 1, 2, then 4 looks don't call it and the stand-in plans them. Page-wide, so
+// a down gateway stays backed off into the next run.
+let breaker = BREAKER_START;
+let aiDownShown = false;
 let nextLookAt = 0;
 let lastLookAt = 0;
 let nearExit = null;
@@ -97,7 +103,7 @@ let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole nu
 const boobyArt = createBoobyArt(gfx.scene, {
   blockY: gfx.blockY, surfaces: gfx.surfaces, cutWater: gfx.cutWater, reduced: () => reducedQuery.matches, envMap: gfx.envMap,
   floorHole: (blockId, cell, half) => gfx.setFloorHole(run.level, blockId, cell, half),
-  wallH: WALL_H, noCeiling: () => Boolean(theme?.noCeiling),
+  wallH: WALL_H, noCeiling: () => Boolean(theme?.noCeiling), accents: gfx.accents,
 });
 const ALIVE_LIMITS = { white: RULES.white.max, red: RULES.red.max, fox: RULES.fox.max };
 const tuning = { fallMs: 700 }; // a trapdoor's fall: the drop into the dark, then you wake by a door (debug may slow it)
@@ -110,6 +116,7 @@ let shakeUntil = 0; // a ceiling slab landing shakes the camera
 const claws = createClaws($('fx-claws'), $('view'), { reduced: () => reducedQuery.matches });
 
 const enemies = createEnemies(gfx.scene, {
+  accents: gfx.accents, // glows ask the fixed accent pool for a light (render.js)
   // Angels and the fox walk round the corner props as the player does.
   canPass: (level, x0, z0, x, z, r) => clearOfProps(level, x0, z0, x, z, r),
   onDamage(amount, enemy) {
@@ -333,30 +340,53 @@ async function look(now, reason) {
   $('eye-label').textContent = 'GOD IS LOOKING';
   $('eye-sub').textContent = reason === 'edge' ? 'you stood at the edge' : 'through your eyes, and his';
   $('fx-look').classList.add('on');
-  // An unfound hidden road (and anything in it) stays out of both captures.
-  const unfound = unfoundBlocks(run.level);
-  const views = gfx.capture(player, {
-    blocks: unfound,
-    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound), ...boobyArt.hiddenObjects(unfound)],
-  });
-  uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
-  $('frame-player').src = views.player;
-  $('frame-god').src = views.god;
-  $('frames').hidden = false;
-
+  const epoch = levelEpoch.value;
+  // A plan made for another level (the player climbed while GOD looked or
+  // thought, or died) is dropped; one that lands during a pause is built as usual.
+  const gone = () => (!playing && pausedAt === null) || epoch !== levelEpoch.value;
   const state = godState(now);
   lastLookT = runT();
+  // An unfound hidden road (and anything in it) stays out of both captures.
+  // The capture takes a few frames (capture() in render.js) and never stalls one.
+  const unfound = unfoundBlocks(run.level);
+  uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
+  let views = null;
+  try {
+    views = await gfx.capture(player, {
+      blocks: unfound,
+      objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound), ...boobyArt.hiddenObjects(unfound)],
+    });
+  } catch (err) {
+    console.warn('GOD could not capture the view; the stand-in plans this look', err);
+  }
+  if (gone()) { looking = false; return; }
+  if (views) {
+    $('frame-player').src = views.player;
+    $('frame-god').src = views.god;
+    $('frames').hidden = false;
+  }
+
   const mustOpen = state.covenant.must_open_way_up;
-  const live = run.liveLooks < CADENCE.liveLooksPerRun;
-  const epoch = levelEpoch.value;
-  const plan = await askGod({ views, state, history: history(), live });
+  // Live while the run has live looks left and the breaker allows a call.
+  const underLimit = run.liveLooks < CADENCE.liveLooksPerRun;
+  const live = Boolean(views) && underLimit && breaker.allowed;
+  const pausesAt = pauses;
+  const plan = await askGod({ views, state, history: history(), live, reason: !views ? 'no_capture' : underLimit ? 'backoff' : 'look_limit' });
   if (plan.source === 'live') {
     run.liveLooks++;
     console.info('GOD look tokens', plan.usage ?? plan.tokens ?? null);
   }
-  // A plan made for another level (the player climbed while GOD thought, or
-  // died) is dropped; one that lands during a pause is built as usual.
-  if ((!playing && pausedAt === null) || epoch !== levelEpoch.value) { looking = false; return; }
+  let outcome = liveOutcome(plan);
+  if (outcome === 'fail' && plan.reason === 'timeout' && pauses !== pausesAt) outcome = 'ignored'; // the wait spanned a pause
+  breaker = nextLiveAllowed(breaker, outcome);
+  if (outcome === 'fail') {
+    console.info(`GOD's live call failed (${plan.reason}); the stand-in plans the next ${breaker.skip} look(s)`);
+    if (!aiDownShown) {
+      aiDownShown = true;
+      $('ai-status').textContent = "GOD's live model isn't answering right now, so a scripted stand-in plays him (marked STAND-IN). The game keeps asking, less often, and nothing is stored.";
+    }
+  }
+  if (gone()) { looking = false; return; }
   quipper.load(plan.lucifer_quips); // this moment's lines; missing keys fall back to the pool
 
   const applied = executePlan(plan, now);
@@ -1216,8 +1246,8 @@ function showRecap() {
         <details><summary>GOD's reasoning and raw plan</summary><p class="look-why"></p><pre></pre></details>
       </div>`;
     const [a, b] = li.querySelectorAll('img');
-    a.src = l.views.player;
-    b.src = l.views.god;
+    a.src = l.views?.player ?? '';
+    b.src = l.views?.god ?? '';
     const meta = li.querySelector('.look-meta');
     meta.textContent = `LOOK ${k + 1} · LEVEL ${l.level} · ${l.at}s · HP ${l.hpAt}${l.reason === 'edge' ? ' · YOU STOOD AT THE EDGE' : ''}`;
     const badge = document.createElement('span');
@@ -1293,6 +1323,7 @@ function shiftClocks(ms) {
 }
 function pauseGame(now, overlay) {
   if (!playing) return;
+  pauses++;
   playing = false;
   pausedAt = now;
   clearInput();
@@ -1591,9 +1622,15 @@ function frame(now) {
 requestAnimationFrame(frame);
 $('begin').disabled = false;
 
+// Compile what comes and goes during play (enemies, pickups, the way up, the
+// decoy) for every light state behind the intro, so nothing compiles when it
+// first appears (render.js warm); again for the glTF builds once they load.
+const warmUp = (samples) => gfx.warm(samples).catch((err) => console.warn('shader warm-up failed', err));
+warmUp([...enemies.samples(), ...boobyArt.samples()]);
+
 // glTF characters (fox, angel); procedural meshes stand in until they load.
 loadModels()
-  .then((m) => { if (m.fox) whiten(m.fox); enemies.setModels(m); })
+  .then((m) => { if (m.fox) whiten(m.fox); enemies.setModels(m); warmUp(enemies.samples()); })
   .catch((err) => console.warn('models failed to load; keeping procedural enemies', err));
 
 // Debug hook for automated checks.
@@ -1623,6 +1660,7 @@ window.__godseye = {
   // A hidden tab pauses the game behind "click to resume" (the preview pane hides between checks).
   get paused() { return pausedAt !== null; },
   resume: () => resumeGame(performance.now()),
+  get breaker() { return breaker; }, // the live-call backoff (god.js nextLiveAllowed)
   // Meet the kill quota with no enemies left, so the next look must place the way up.
   earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
   epoch: levelEpoch,

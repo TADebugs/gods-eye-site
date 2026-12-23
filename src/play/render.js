@@ -10,12 +10,15 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createPost, DEFAULT_GRADING } from './post.js';
 import { texturePaths, roomProps, propModels } from './themes.js';
 import { emberGeometry, emberMaterial, emberPoints, setLavaGlow } from './lava-art.js';
+import { ACCENT_SLOTS, assignAccents } from './lightpool.js';
 
 export const WALL_H = 5.4;
 const RISE_MS = 1300;
 export const SLAM_MS = 400; // a sealed road's door slams down
 const DUST_MS = 900;
 const UNVEIL_MS = 500; // a hidden door's false wall sinks away
+const ACCENT_MS = 100; // how often the accent pool re-picks who gets its lights
+const ACCENT_FADE_MS = 150; // a light handed to a new glow eases in
 const CAPTURE_W = 512;
 const CAPTURE_H = 288;
 const TORCH_COLOR = 0xff9c4c;
@@ -133,6 +136,20 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   });
   const playerLight = new THREE.PointLight(0xffd9a0, 10, 10, 2);
   scene.add(playerLight);
+  // The accent pool: every glow that comes and goes (angels, the fox, a
+  // pickup, the way up, the decoy) adds a request to `accents` instead of a
+  // light of its own; these lights go to the winners (lightpool.js). Together
+  // with the torch pool, the light counts never change, so shaders never
+  // recompile mid-game (three.js keys each program on them).
+  const accents = new Set(); // requests: { anchor, offset, color, intensity, distance, priority, x, y, z }
+  const accentLights = Array.from({ length: ACCENT_SLOTS }, () => {
+    const light = new THREE.PointLight(0xffffff, 0, 4, 2);
+    scene.add(light);
+    return light;
+  });
+  let accentSlots = Array(ACCENT_SLOTS).fill(null);
+  const accentSince = Array(ACCENT_SLOTS).fill(0);
+  let lastAccent = -Infinity;
   // On High the lantern is split: part stays a point light, part becomes a spot
   // held just above and behind the player's shoulder that casts the only
   // shadows (props, angels, the fox), forward and a little aside so they show.
@@ -576,10 +593,12 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9a8f7c, size: 0.16, transparent: true, opacity: 0.85, depthWrite: false }));
+    const points = new THREE.Points(geo, dustMaterial());
     world.add(points);
     dusts.push({ points, vel, born: performance.now(), last: performance.now() });
   }
+
+  const dustMaterial = () => new THREE.PointsMaterial({ color: 0x9a8f7c, size: 0.16, transparent: true, opacity: 0.85, depthWrite: false });
 
   function endSlam(s) {
     world.remove(s.slab);
@@ -616,18 +635,9 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     disguises.delete(exitId);
   }
 
-  // The goal: a glowing green pad on the floor. Step on it to climb.
-  function setWayUp(wayUp) {
-    if (wayUpMesh) {
-      // The pad now moves (a sealed road takes it away), so free the old one.
-      scene.remove(wayUpMesh);
-      wayUpMesh.traverse((o) => {
-        o.geometry?.dispose();
-        if (o.material && o.material !== mat.step && o.material !== mat.beam) o.material.dispose();
-      });
-      wayUpMesh = null;
-    }
-    if (!wayUp) return;
+  // The goal: a glowing green pad on the floor. Step on it to climb. Its
+  // light is an accent request (the decoy in booby-art.js copies all of it).
+  function wayUpGroup() {
     const g = new THREE.Group();
     const pad = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 2.2), mat.step);
     pad.position.y = 0.03;
@@ -637,13 +647,28 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, WALL_H, 4, 1, true), mat.beam);
     beam.rotation.y = Math.PI / 4;
     beam.position.y = WALL_H / 2;
-    const glow = new THREE.PointLight(0x3dff7d, 14, 9, 2);
-    glow.position.y = 1.5;
-    g.add(pad, ring, beam, glow);
-    g.userData = { born: performance.now(), pad, ring, block: wayUp.block };
+    g.add(pad, ring, beam);
+    const accent = { anchor: g, offset: new THREE.Vector3(0, 1.5, 0), color: new THREE.Color(0x3dff7d), intensity: 14, distance: 9, priority: 1, x: 0, y: 0, z: 0 };
+    return { g, pad, ring, accent };
+  }
+  function setWayUp(wayUp) {
+    if (wayUpMesh) {
+      // The pad now moves (a sealed road takes it away), so free the old one.
+      scene.remove(wayUpMesh);
+      accents.delete(wayUpMesh.userData.accent);
+      wayUpMesh.traverse((o) => {
+        o.geometry?.dispose();
+        if (o.material && o.material !== mat.step && o.material !== mat.beam) o.material.dispose();
+      });
+      wayUpMesh = null;
+    }
+    if (!wayUp) return;
+    const { g, pad, ring, accent } = wayUpGroup();
+    g.userData = { born: performance.now(), pad, ring, block: wayUp.block, accent };
     g.position.set(wayUp.i * CELL, 0, wayUp.j * CELL);
     g.scale.setScalar(0.01);
     scene.add(g);
+    accents.add(accent);
     wayUpMesh = g;
   }
 
@@ -790,6 +815,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
         entry.scene.traverse((o) => { if (o.isMesh) keepGeo.add(o.geometry); });
         if (entry.dropped || models.get(id) !== entry) { disposeModel(entry); return; } // climbed on while it loaded
         fillAll();
+        rewarm(); // the props' materials, for every state
       }, undefined, () => {}); // missing: those corners stay bare
     }
   }
@@ -934,7 +960,8 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       setSurface(mat.ceiling, { ...t.textures.wall, env: 0 }, set?.wall ?? null, t.ceiling);
     };
     if (!same || !ready) show(ready ?? null);
-    return promise.then(show);
+    rewarm(); // a new environment means new variants for everything standard
+    return promise.then((set) => { show(set); rewarm(); }); // and so do the maps
   }
 
   function clearWorld() {
@@ -1071,65 +1098,136 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       shadowLight.target.position.set(player.x + fx * 4.5, 0.3, player.z + fz * 4.5);
       shadowLight.intensity = lantern * 0.75; // a bit more than the point gave up: it hangs further from what it lights
     }
+    updateAccents(now);
     if (!reduced) shaftMat.uniforms.uTime.value = moteMat.uniforms.uTime.value = now / 1000;
     avatar.position.set(player.x, 0, player.z);
     avatar.rotation.y = player.yaw;
   }
 
-  // Capture what the player sees and what GOD sees, as small JPEGs.
-  const target = new THREE.WebGLRenderTarget(CAPTURE_W, CAPTURE_H, { colorSpace: THREE.SRGBColorSpace });
-  const pixels = new Uint8Array(CAPTURE_W * CAPTURE_H * 4);
-  const scratch = document.createElement('canvas');
-  scratch.width = CAPTURE_W;
-  scratch.height = CAPTURE_H;
-  const sctx = scratch.getContext('2d');
-  const imageData = sctx.createImageData(CAPTURE_W, CAPTURE_H);
-
-  function snap(cam) {
-    renderer.setRenderTarget(target);
-    renderer.render(scene, cam);
-    renderer.readRenderTargetPixels(target, 0, 0, CAPTURE_W, CAPTURE_H, pixels);
-    renderer.setRenderTarget(null);
-    for (let y = 0; y < CAPTURE_H; y++) {
-      const src = (CAPTURE_H - 1 - y) * CAPTURE_W * 4;
-      imageData.data.set(pixels.subarray(src, src + CAPTURE_W * 4), y * CAPTURE_W * 4);
+  // ---- the accent pool ----
+  const tmpV = new THREE.Vector3();
+  function placeAccent(r) {
+    r.anchor.updateWorldMatrix(true, false);
+    tmpV.copy(r.offset);
+    r.anchor.localToWorld(tmpV);
+    r.x = tmpV.x;
+    r.y = tmpV.y;
+    r.z = tmpV.z;
+  }
+  // In the scene and shown (a fading decoy hides its group at the end; GOD's
+  // capture hides what's in a road the player hasn't found).
+  function shown(o) {
+    for (; o; o = o.parent) {
+      if (!o.visible) return false;
+      if (o === scene) return true;
     }
-    sctx.putImageData(imageData, 0, 0);
-    return scratch.toDataURL('image/jpeg', 0.7);
+    return false;
+  }
+  // Every ACCENT_MS: who gets the lights. Every frame: the winners' lights
+  // follow them (an angel walks, the reveal turns its glow red, the decoy flickers).
+  function updateAccents(now) {
+    if (now - lastAccent >= ACCENT_MS) {
+      lastAccent = now;
+      const live = [];
+      for (const r of accents) if (shown(r.anchor)) { placeAccent(r); live.push(r); }
+      const next = assignAccents(live, ACCENT_SLOTS, camera.position, accentSlots);
+      next.forEach((r, k) => { if (r !== accentSlots[k]) accentSince[k] = now; });
+      accentSlots = next;
+    }
+    accentLights.forEach((light, k) => {
+      const r = accentSlots[k];
+      if (!r || !accents.has(r)) { light.intensity = 0; return; }
+      placeAccent(r);
+      light.position.set(r.x, r.y, r.z);
+      light.color.copy(r.color);
+      light.distance = r.distance;
+      light.intensity = r.intensity * Math.min(1, (now - accentSince[k]) / ACCENT_FADE_MS);
+    });
+  }
+
+  // Capture what the player sees and what GOD sees, as small JPEGs, without a
+  // hitch: the eye view draws on this frame and GOD's on the next (one 512x288
+  // draw each), the pixels come back through an async read (no GPU stall), and
+  // the JPEGs encode off the main thread (canvas.toBlob) when the browser is idle.
+  const target = new THREE.WebGLRenderTarget(CAPTURE_W, CAPTURE_H, { colorSpace: THREE.SRGBColorSpace });
+  const scratch = [0, 1].map(() => {
+    const c = document.createElement('canvas');
+    c.width = CAPTURE_W;
+    c.height = CAPTURE_H;
+    return c;
+  });
+  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  const idle = () => new Promise((resolve) => (typeof requestIdleCallback === 'function' ? requestIdleCallback(() => resolve(), { timeout: 200 }) : setTimeout(resolve, 0)));
+
+  // One draw into the capture target with `hidden` hidden (meshes only: the
+  // accent lights stay, those lighting a hidden thing just go dark for the
+  // draw), glows unboosted and the fog at `fog`. Returns the async read.
+  function snap(cam, hidden, fog = null) {
+    const was = hidden.map((o) => o.visible);
+    hidden.forEach((o) => (o.visible = false));
+    const lit = accentLights.map((light, k) => {
+      const i = light.intensity;
+      if (accentSlots[k] && !shown(accentSlots[k].anchor)) light.intensity = 0;
+      return i;
+    });
+    const glowWas = glowOn;
+    setGlow(false);
+    const density = scene.fog.density;
+    if (fog !== null) scene.fog.density = fog;
+    const prev = renderer.getRenderTarget();
+    try {
+      renderer.setRenderTarget(target);
+      renderer.render(scene, cam);
+      return renderer.readRenderTargetPixelsAsync(target, 0, 0, CAPTURE_W, CAPTURE_H, new Uint8Array(CAPTURE_W * CAPTURE_H * 4));
+    } finally {
+      renderer.setRenderTarget(prev);
+      scene.fog.density = density;
+      setGlow(glowWas);
+      accentLights.forEach((light, k) => (light.intensity = lit[k]));
+      hidden.forEach((o, k) => (o.visible = was[k]));
+    }
+  }
+
+  // Bottom-up pixels -> a JPEG data URL, once the browser is idle.
+  async function encode(pixels, canvas) {
+    await idle();
+    // A CPU-backed canvas: toBlob then snapshots memory instead of waiting on a GPU readback.
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = ctx.createImageData(CAPTURE_W, CAPTURE_H);
+    const row = CAPTURE_W * 4;
+    for (let y = 0; y < CAPTURE_H; y++) img.data.set(pixels.subarray((CAPTURE_H - 1 - y) * row, (CAPTURE_H - y) * row), y * row);
+    ctx.putImageData(img, 0, 0);
+    const blob = canvas.toBlob ? await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.7)) : null;
+    if (!blob) return canvas.toDataURL('image/jpeg', 0.7);
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
   }
 
   // hide: { blocks: Set of block ids, objects: [Object3D] } kept out of both
-  // pictures (an unfound hidden road); visibility is restored afterwards.
-  function capture(player, { blocks = new Set(), objects = [] } = {}) {
+  // pictures (an unfound hidden road). Resolves { player, god } data URLs a
+  // few frames later; both views are from where the player stood when called.
+  async function capture(player, { blocks = new Set(), objects = [] } = {}) {
     const hidden = [...objects];
     for (const id of blocks) if (blockMeshes.has(id)) hidden.push(blockMeshes.get(id).group);
     if (wayUpMesh && blocks.has(wayUpMesh.userData.block)) hidden.push(wayUpMesh);
-    const was = hidden.map((o) => o.visible);
-    hidden.forEach((o) => (o.visible = false));
-    const glowWas = glowOn;
-    setGlow(false);
-    try {
-      return snapBoth(player);
-    } finally {
-      hidden.forEach((o, k) => (o.visible = was[k]));
-      setGlow(glowWas);
-    }
-  }
-
-  function snapBoth(player) {
     const eyeCam = camera.clone();
     eyeCam.aspect = CAPTURE_W / CAPTURE_H;
     eyeCam.updateProjectionMatrix();
     const fx = -Math.sin(player.yaw);
     const fz = -Math.cos(player.yaw);
-    godCam.position.set(player.x - fx * 3.5, 11, player.z - fz * 3.5);
-    godCam.lookAt(player.x + fx * 1.5, 0, player.z + fz * 1.5);
-    const eyes = snap(eyeCam);
-    const fog = scene.fog.density;
-    scene.fog.density = 0.02;
-    const god = snap(godCam);
-    scene.fog.density = fog;
-    return { player: eyes, god };
+    const godAt = new THREE.Vector3(player.x - fx * 3.5, 11, player.z - fz * 3.5);
+    const godLook = new THREE.Vector3(player.x + fx * 1.5, 0, player.z + fz * 1.5);
+    const eyes = snap(eyeCam, hidden);
+    await nextFrame();
+    godCam.position.copy(godAt);
+    godCam.lookAt(godLook);
+    const god = snap(godCam, hidden, 0.02);
+    const [eyePx, godPx] = await Promise.all([eyes, god]);
+    return { player: await encode(eyePx, scratch[0]), god: await encode(godPx, scratch[1]) };
   }
 
   function resize() {
@@ -1143,7 +1241,132 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   // The player's view, through post-processing at the current quality.
   const post = createPost(renderer, scene, camera, { reduced });
 
-  function setQuality(q) {
+  // ---- shader warm-up ----
+  // three.js compiles a program the first time a material draws under a new
+  // light state (the count of each light type, shadows) or to a new kind of
+  // target (the canvas on low; linear targets for the composer and the
+  // capture). The pools keep the light counts fixed, which leaves:
+  // - quality changes, which switch the shadow spot on or off: setQuality
+  //   compiles the scene for the new state first and switches once it's ready;
+  // - what comes and goes (angels, the fox, pickups, the way up, the decoy,
+  //   slam dust): warm(samples) compiles one of each for both shadow states
+  //   and both targets, draws them once offscreen for the shadow and AO passes,
+  //   and keeps them (never disposed), so their programs are never freed.
+  const kept = [];
+  let warmed = false;
+  function lightState(shadows) {
+    shadowLight.visible = shadows;
+    shadowLight.castShadow = shadows;
+  }
+  // Starts compiling the scene for each [shadows, target] state; resolves when ready.
+  function compileStates(states) {
+    const prev = renderer.getRenderTarget();
+    const jobs = [];
+    try {
+      for (const [shadows, rt] of states) {
+        lightState(shadows);
+        renderer.setRenderTarget(rt);
+        jobs.push(renderer.compileAsync(scene, camera));
+      }
+    } finally {
+      lightState(shadowsOn);
+      renderer.setRenderTarget(prev);
+    }
+    return Promise.all(jobs);
+  }
+
+  async function warm(samples = []) {
+    const group = new THREE.Group();
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3), 3));
+    const all = [...samples, wayUpGroup().g, new THREE.Points(dustGeo, dustMaterial())];
+    // A grid far below the dungeon, out of every view, under one spot.
+    all.forEach((o, k) => o.position.set((k % 4) * 2.2 - 3.3, 0, Math.floor(k / 4) * 2.2 - 3.3));
+    group.add(...all);
+    group.position.set(0, -200, 0);
+    kept.push(group);
+    scene.add(group);
+    let ready;
+    try {
+      ready = compileStates(STATES);
+    } finally {
+      scene.remove(group); // compiling goes on without it; frames meanwhile don't draw it
+    }
+    await ready;
+    // The shadow map and GTAO's normal pass draw with their own materials
+    // (variants for skinned and morphing meshes): one offscreen draw each, on
+    // High's light state. A frame can't land between here and the restore.
+    const cam = new THREE.PerspectiveCamera(60, CAPTURE_W / CAPTURE_H, 0.1, 80);
+    cam.position.set(0, -196, 12);
+    cam.lookAt(0, -200, 0);
+    const prev = renderer.getRenderTarget();
+    const spot = { at: shadowLight.position.clone(), aim: shadowLight.target.position.clone(), intensity: shadowLight.intensity };
+    scene.add(group);
+    try {
+      lightState(true);
+      shadowLight.position.set(0, -192, 0);
+      shadowLight.target.position.set(0, -200, 0);
+      shadowLight.target.updateMatrixWorld();
+      renderer.setRenderTarget(target);
+      renderer.render(scene, cam);
+      const ao = post.passes?.gtao;
+      if (ao) {
+        scene.overrideMaterial = ao.normalMaterial;
+        renderer.render(scene, cam);
+      }
+    } finally {
+      scene.overrideMaterial = null;
+      scene.remove(group);
+      renderer.setRenderTarget(prev);
+      shadowLight.position.copy(spot.at);
+      shadowLight.target.position.copy(spot.aim);
+      shadowLight.intensity = spot.intensity;
+      lightState(shadowsOn);
+      if (!shadowsOn) {
+        shadowLight.shadow.map?.dispose();
+        shadowLight.shadow.map = null;
+      }
+    }
+    warmed = true;
+  }
+
+  // A theme change (its environment, its maps) or a prop landing means new
+  // variants: recompile the scene and the kept samples for every state, one
+  // state per idle slice. A newer call takes over from an older one.
+  const STATES = [[true, null], [true, target], [false, null], [false, target]];
+  let rewarmJob = 0;
+  async function rewarm() {
+    if (!warmed) return;
+    const job = ++rewarmJob;
+    for (const state of STATES) {
+      await idle();
+      if (job !== rewarmJob) return;
+      for (const g of kept) scene.add(g);
+      let ready;
+      try {
+        ready = compileStates([state]);
+      } finally {
+        for (const g of kept) scene.remove(g);
+      }
+      await ready;
+    }
+  }
+
+  let qualityJob = 0;
+  // After the first warm-up, a change waits for its shaders (compiled in
+  // parallel while the old quality keeps drawing), then switches. Resolves to
+  // the quality in force.
+  async function setQuality(q) {
+    const job = ++qualityJob;
+    if (warmed && ['high', 'medium', 'low'].includes(q)) {
+      await compileStates([[q === 'high', q === 'low' ? null : target]]);
+      if (job !== qualityJob) return post.quality; // a newer change won
+    }
+    applyQuality(q);
+    return post.quality;
+  }
+
+  function applyQuality(q) {
     post.setQuality(q);
     setGlow(post.quality !== 'low');
     shadowsOn = post.quality === 'high';
@@ -1156,7 +1379,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
   }
 
-  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  return { render: post.render, post, setQuality, warm, accents, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, wall: mat.wall, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setFloorHole, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 // Box (or plane, faces = 1) UVs in 3 m cells on every face, so one shared

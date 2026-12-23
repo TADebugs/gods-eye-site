@@ -179,6 +179,10 @@ export async function POST(request: Request): Promise<Response> {
       instructions: input.state.crack_due === true ? `${INSTRUCTIONS}\n\nLORE NOTE (private, this look only):\n${LORE_NOTE}` : INSTRUCTIONS,
       output: Output.object({ schema: planSchema }),
       maxOutputTokens: 800, // the plan aims for ~600; headroom so quips never truncate the JSON
+      // One attempt, at most 9 s: a failing gateway answers 503 at once instead of
+      // retrying behind the player (the client gives up at 10 s and backs off).
+      maxRetries: 0,
+      abortSignal: AbortSignal.timeout(9000),
       messages: [
         {
           role: 'user',

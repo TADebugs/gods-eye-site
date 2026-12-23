@@ -39,23 +39,34 @@ function robeGeometry() {
   return geo;
 }
 
+// Glows don't carry their own lights: each asks the fixed accent pool
+// (render.js, lightpool.js) for one, so the scene's light count never changes.
+// A request: where (anchor + offset, local), colour, intensity, reach, and
+// priority (a revealing or revealed red angel first, then the nearest).
+// Emissive materials keep everything readable when it gets no light.
+export const ACCENT_PRIORITY = { red: 2, glow: 1 };
+function accent(anchor, { color, intensity, distance, offset = [0, 0, 0], priority = ACCENT_PRIORITY.glow }) {
+  const req = { anchor, offset: new THREE.Vector3(...offset), color: new THREE.Color(color), intensity, distance, priority, x: 0, y: 0, z: 0 };
+  anchor.userData.accent = req;
+  return req;
+}
+
 // The disguised red angel's light and colours bleed from white to red over
 // the reveal (k = 0 white, 1 red). Shared by the model and the fallback.
 const GLOW = {
   white: { color: new THREE.Color(0xfff1d0), intensity: 2.2, distance: 4 },
   red: { color: new THREE.Color(0xff2a2a), intensity: 3, distance: 6 },
 };
-function angelGlow(red, pos) {
+function angelGlow(anchor, red, pos) {
   const p = red ? GLOW.red : GLOW.white;
-  const glow = new THREE.PointLight(p.color.getHex(), p.intensity, p.distance, 2);
-  glow.position.set(...(red ? pos.red : pos.white));
-  return glow;
+  return accent(anchor, { color: p.color, intensity: p.intensity, distance: p.distance, offset: red ? pos.red : pos.white, priority: red ? ACCENT_PRIORITY.red : ACCENT_PRIORITY.glow });
 }
 function lerpGlow(glow, pos, k) {
   glow.color.lerpColors(GLOW.white.color, GLOW.red.color, k);
   glow.intensity = THREE.MathUtils.lerp(GLOW.white.intensity, GLOW.red.intensity, k);
   glow.distance = THREE.MathUtils.lerp(GLOW.white.distance, GLOW.red.distance, k);
-  glow.position.lerpVectors(new THREE.Vector3(...pos.white), new THREE.Vector3(...pos.red), k);
+  glow.offset.set(...pos.white).lerp(new THREE.Vector3(...pos.red), k);
+  glow.priority = k > 0 ? ACCENT_PRIORITY.red : ACCENT_PRIORITY.glow; // its light is the reveal: it wins a slot
 }
 const lerpHex = (target, a, b, k) => target.setHex(a).lerp(new THREE.Color(b), k);
 
@@ -140,8 +151,7 @@ function angelMesh(look) {
     }
   }
   const pos = { white: [0, 2.5, 0], red: [0, 2.1, -0.9] };
-  const glow = angelGlow(red, pos);
-  g.add(glow);
+  const glow = angelGlow(g, red, pos);
   g.userData.wings = wings;
   if (look === 'disguised') {
     g.userData.reveal = (k) => {
@@ -237,8 +247,7 @@ function angelModel(model, look) {
   // White glow in front of the face, not over the crown (a light right above
   // the hood blows the pale stone out).
   const pos = { white: [0, 2.7, -0.8], red: [0, 2.1, -0.9] };
-  const glow = angelGlow(red, pos);
-  g.add(glow);
+  const glow = angelGlow(g, red, pos);
   // No mixer updates while it waits or shudders: a statue keeps the rest pose.
   g.userData.anim = { mixer, actions, current: null };
   if (look === 'disguised') {
@@ -328,9 +337,7 @@ function foxMesh() {
       g.add(leg);
     }
   }
-  const glow = new THREE.PointLight(0xbfe8ff, 2.5, 4, 2);
-  glow.position.y = 0.8;
-  g.add(glow);
+  accent(g, { color: 0xbfe8ff, intensity: 2.5, distance: 4, offset: [0, 0.8, 0] });
   return g;
 }
 
@@ -339,9 +346,7 @@ function foxModel(model) {
   const { root, mixer, actions } = cloneModel(model);
   const g = new THREE.Group();
   g.add(fitModel(root, 0.6));
-  const glow = new THREE.PointLight(0xbfe8ff, 1.2, 4, 2);
-  glow.position.y = 1.2;
-  g.add(glow);
+  accent(g, { color: 0xbfe8ff, intensity: 1.2, distance: 4, offset: [0, 1.2, 0] });
   g.userData.anim = { mixer, actions, current: null };
   playAnim(g, 'Survey');
   return g;
@@ -360,8 +365,7 @@ function healthMesh() {
   const g = new THREE.Group();
   const m = new THREE.MeshStandardMaterial({ color: 0x7dff9c, emissive: 0x2fbf5a, emissiveIntensity: 0.9 });
   g.add(new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.16), m), new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.5, 0.16), m));
-  const light = new THREE.PointLight(0x7dff9c, 4, 4, 2);
-  g.add(light);
+  accent(g, { color: 0x7dff9c, intensity: 4, distance: 4 });
   g.position.y = 1;
   return g;
 }
@@ -400,6 +404,7 @@ export function createEnemies(scene, hooks) {
     mesh.position.set(x, 0, z);
     mesh.scale.setScalar(0.01);
     scene.add(mesh);
+    if (mesh.userData.accent) hooks.accents?.add(mesh.userData.accent);
     const enemy = { type, mesh, x, z, born: now, lastHit: 0, alive: true, waitIn, wokeAt: waitIn ? null : now, shudderUntil: 0, reveal: disguised ? { phase: 'hidden', at: 0 } : null };
     mesh.traverse((o) => {
       o.userData.enemy = enemy;
@@ -413,6 +418,7 @@ export function createEnemies(scene, hooks) {
     enemy.alive = false;
     if (hold?.enemy === enemy) hold = null;
     scene.remove(enemy.mesh);
+    hooks.accents?.delete(enemy.mesh.userData.accent);
     const anim = enemy.mesh.userData.anim;
     if (anim) { anim.mixer.stopAllAction(); anim.mixer.uncacheRoot(anim.mixer.getRoot()); }
     const temp = enemy.mesh.userData.tempMats; // a model angel removed mid-reveal
@@ -601,6 +607,7 @@ export function createEnemies(scene, hooks) {
       p.mesh.rotation.y += dt * 1.5;
       if (Math.hypot(player.x - p.x, player.z - p.z) < 1.1) {
         scene.remove(p.mesh);
+        hooks.accents?.delete(p.mesh.userData.accent);
         pickups.splice(pickups.indexOf(p), 1);
         hooks.onHeal();
       }
@@ -621,6 +628,7 @@ export function createEnemies(scene, hooks) {
       mesh.position.x = enemy.x;
       mesh.position.z = enemy.z;
       scene.add(mesh);
+      hooks.accents?.add(mesh.userData.accent);
       pickups.push({ mesh, x: enemy.x, z: enemy.z });
     }
     hooks.onKill(enemy);
@@ -639,7 +647,7 @@ export function createEnemies(scene, hooks) {
 
   function clear() {
     for (const e of [...list]) remove(e);
-    for (const p of pickups) scene.remove(p.mesh);
+    for (const p of pickups) { scene.remove(p.mesh); hooks.accents?.delete(p.mesh.userData.accent); }
     pickups.length = 0;
     freezeUntil = 0;
     freezeCooldownUntil = 0;
@@ -665,8 +673,28 @@ export function createEnemies(scene, hooks) {
     }
   }
 
+  // One of everything this module puts in the scene: both angel builds in
+  // every look (white, red, disguised mid-reveal), the fox and a pickup. The
+  // shader warm-up (render.js warm) compiles them behind the intro and keeps
+  // their materials, so a program three.js would free when the last angel of
+  // a kind dies stays compiled for the next one.
+  function samples() {
+    const out = [];
+    for (const look of ['white', 'red', 'disguised']) {
+      out.push(angelMesh(look));
+      if (models.angel) {
+        try { out.push(angelModel(models.angel, look)); } catch { /* spawn falls back to the procedural angel too */ }
+      }
+    }
+    for (const m of out) m.userData.reveal?.(0.5); // the reveal's temporary materials
+    out.push(foxMesh(), healthMesh());
+    if (models.fox) out.push(foxModel(models.fox));
+    for (const m of out) m.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    return out;
+  }
+
   return {
-    spawn, update, strike, clear, removeInBlocks, shift,
+    spawn, update, strike, clear, removeInBlocks, shift, samples,
     setModels(m) { models = m || {}; },
     get list() { return list; },
     // During the run's first (forced) reveal the player's camera is held on its face.

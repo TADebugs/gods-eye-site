@@ -14,22 +14,60 @@ export const CADENCE = {
   liveLooksPerRun: 20,
 };
 
-export async function askGod({ views, state, history, live }) {
-  if (live) {
-    try {
-      const res = await fetch('/api/god', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ views, state, history }),
-      });
-      if (res.ok) return await res.json();
-      const reason = res.status === 429 ? 'rate_limited' : res.status === 503 ? 'model_unavailable' : `http_${res.status}`;
-      return { ...standIn(state), fallbackReason: reason };
-    } catch {
-      return { ...standIn(state), fallbackReason: 'offline' };
-    }
+// GOD's call to the live model never waits more than this; then the stand-in plans the look.
+export const GOD_TIMEOUT_MS = 10000;
+
+// views, state, history: what GOD is told. live: false plans with the stand-in
+// straight away (reason says why: the run's look limit, or the breaker's backoff).
+// Returns the plan plus ok (a live plan came back) and reason (null, or why the
+// stand-in planned it: model_unavailable, rate_limited, http_<status>, offline,
+// timeout, look_limit, backoff). fetchImpl and timeout are for tests.
+export async function askGod({ views, state, history, live, reason = 'look_limit' }, { fetchImpl = globalThis.fetch, timeout = (ms) => AbortSignal.timeout(ms) } = {}) {
+  const fallback = (why) => ({ ...standIn(state), ok: false, reason: why, fallbackReason: why });
+  if (!live) return fallback(reason);
+  const signal = timeout(GOD_TIMEOUT_MS);
+  try {
+    const res = await fetchImpl('/api/god', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ views, state, history }),
+      signal,
+    });
+    if (res.ok) return { ...(await res.json()), ok: true, reason: null };
+    return fallback(res.status === 429 ? 'rate_limited' : res.status === 503 ? 'model_unavailable' : `http_${res.status}`);
+  } catch (err) {
+    return fallback(signal?.aborted || err?.name === 'TimeoutError' ? 'timeout' : 'offline');
   }
-  return { ...standIn(state), fallbackReason: 'look_limit' };
+}
+
+// The breaker on live calls: while the gateway fails (a 503, any 5xx, a 429,
+// offline, a timeout), the next 1, then 2, then 4 looks skip the call and the
+// stand-in plans them; a live answer resets it. State: { fails, skip, allowed }
+// (allowed: the next look may call the model). outcome: 'ok', 'fail', 'skipped'
+// (a look that didn't call), or anything else to leave it as it is.
+export const BREAKER_START = Object.freeze({ fails: 0, skip: 0, allowed: true });
+const MAX_SKIP = 4;
+export function nextLiveAllowed(state, outcome) {
+  if (outcome === 'ok') return BREAKER_START;
+  if (outcome === 'fail') {
+    const fails = state.fails + 1;
+    const skip = Math.min(MAX_SKIP, 2 ** (fails - 1));
+    return { fails, skip, allowed: false };
+  }
+  if (outcome === 'skipped' && state.skip > 0) {
+    const skip = state.skip - 1;
+    return { fails: state.fails, skip, allowed: skip === 0 };
+  }
+  return state;
+}
+
+// What one look's plan tells the breaker.
+export function liveOutcome(plan) {
+  if (plan.ok) return 'ok';
+  const r = plan.reason ?? '';
+  if (r === 'backoff') return 'skipped';
+  if (r === 'model_unavailable' || r === 'timeout' || r === 'offline' || r === 'rate_limited' || /^http_5\d\d$/.test(r)) return 'fail';
+  return 'ignored';
 }
 
 const LIMITS = { white: 3, red: 1, fox: 1 };
