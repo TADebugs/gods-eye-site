@@ -8,6 +8,14 @@
   - Checkered Void walls: **White Plaster 02** by Rob Tuytel (the plan named `white_plaster`, which Poly Haven doesn't have; this is the nearest match). https://polyhaven.com/a/white_plaster_02 — the Void's checker floor is drawn in code.
   - Foundry floor: **Metal Plate** by Rob Tuytel. https://polyhaven.com/a/metal_plate
   - Foundry walls: **Rusty Metal 02** by Rob Tuytel. https://polyhaven.com/a/rusty_metal_02 (the plan had these two the other way round; the diamond tread plate reads as a floor)
+- **Poly Haven models**, all CC0 (https://polyhaven.com/license). 1k glTF, maps re-encoded to 512 px by `tools/fetch_props.sh` into `public/assets/props/<id>/`; set dressing in room corners, and each level loads only its own theme's models (about 1 MB a theme, 2.4 MB in all). Tints are applied in code.
+  - Crypt (pale stone bust on a plinth) and Checkered Void (white bust): **Marble Bust 01** by Rico Cilliers. https://polyhaven.com/a/marble_bust_01
+  - Crypt urns: **Antique Ceramic Vase 01** by James Ray Cock (tinted down to stone). https://polyhaven.com/a/antique_ceramic_vase_01
+  - Flooded Halls: **Wine Barrel 01** by James Ray Cock. https://polyhaven.com/a/wine_barrel_01
+  - Flooded Halls and Foundry: **Wooden Crate 02** by James Ray Cock and Jurita Burger. https://polyhaven.com/a/wooden_crate_02
+  - Flooded Halls: **Wooden Bucket 01** by James Ray Cock. https://polyhaven.com/a/wooden_bucket_01
+  - Foundry drums and braziers: **Barrel 03** by Serhii Khromov (tinted warm, like heated iron). https://polyhaven.com/a/barrel_03
+  - Candles, plinths, the anvil, brazier coals, torch sconces and light shafts are drawn in code (`src/play/render.js`).
 - **Kenney, Modular Dungeon Kit 2.0**, CC0. Kept in `public/assets/cc0/kenney/` for the planned stairs and multi-floor stage; not loaded by the current build. License: `public/assets/cc0/kenney/License.txt`.
   https://kenney.nl/assets/modular-dungeon-kit
 - **The Observer** (`public/assets/observer.glb`, the eye on the landing page) was modelled for this site in Blender from `tools/build_observer.py`.
