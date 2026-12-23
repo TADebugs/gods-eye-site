@@ -4,6 +4,7 @@ import { pickLayout } from './forks.js';
 import { TRAP_SET_DEFAULT } from './hazards.js';
 import { hazardLevelFor } from './themes.js';
 import { crackFor, STAND_IN_QUIPS } from './lucifer.js';
+import { BOOBY_TYPES, boobyCountFor } from './booby.js';
 
 export const CADENCE = {
   firstLookMs: 6000,
@@ -131,6 +132,7 @@ export function standIn(state, rng = Math.random) {
   }
 
   if (fork) chooseTraps(fork, state.level ?? 1, rng, pick, favouredSide(state.habits), state.trap_set);
+  const booby = chooseBooby(state, fork, rng);
 
   // Levels 4, 8, 12...: the first look of the level asks the crack question.
   const crack = state.crack_due ? crackFor(state.level) : null;
@@ -150,6 +152,7 @@ export function standIn(state, rng = Math.random) {
     teleport_to: null,
     lucifer_question: question,
     lucifer_quips,
+    booby,
     source: 'stand-in',
   };
 }
@@ -162,9 +165,11 @@ function favouredSide(h) {
   return left - right >= 2 ? 'left' : right - left >= 2 ? 'right' : null;
 }
 
-// Traps for the stand-in: at most one per road; below level 5 at most one road
-// is trapped, from level 5 both may be. On levels 1-2 the way-up road is never
-// trapped, so the early game stays fair. Harder traps every 4 levels.
+// Traps for the stand-in: at most one per road. On levels 1-4 every two-road
+// fork traps exactly one road (so the player meets traps early); a forced
+// single road is trapped by chance. From level 5 each road may be. On levels
+// 1-2 the way-up road is never trapped, so the early game stays fair (if that
+// leaves no road, nothing is trapped). Harder traps every 4 levels.
 // Habits: on a side-by-side fork the side the player keeps picking is always
 // trapped (below level 5 it is the only trapped road).
 // Trap types come from the level's theme (state.trap_set); the full default
@@ -182,8 +187,37 @@ function chooseTraps(fork, lvl, rng, pick, side, trapSet) {
     trap(favoured);
     if (lvl >= 5) for (const r of open) if (r !== favoured && rng() < chance) trap(r);
   } else if (lvl < 5) {
-    if (open.length && rng() < chance) trap(pick(open));
+    if (open.length && (fork.routes.length === 2 || rng() < chance)) trap(pick(open));
   } else {
     for (const r of open) if (rng() < chance) trap(r);
   }
+}
+
+// A hidden booby trap, only when GOD builds space: on one road of a new fork
+// (usually the one with no visible trap, so the safe-looking road isn't), or
+// from level 3 sometimes in the player's own room. Never more than the level's
+// budget (state.booby_budget, from main.js; boobyCountFor when absent). The
+// level's theme leans on its favourites: the Void on the decoy and the spring,
+// the Foundry on darts and the ceiling drop. A decoy needs a way up to imitate.
+// main.js validates the pick (placeBooby) and tries another kind if it can't fit.
+const BOOBY_FAVOURITES = [[/void/i, ['decoy_up', 'spring']], [/foundry/i, ['darts', 'ceiling_drop']]];
+function chooseBooby(state, fork, rng) {
+  const lvl = state.level ?? 1;
+  const budget = Number.isFinite(state.booby_budget) ? state.booby_budget : boobyCountFor(lvl);
+  if (budget <= 0) return null;
+  let where = null;
+  if (fork) {
+    if (lvl > 2 && rng() > 0.8) return null; // later levels: most forks, not all
+    const plain = fork.routes.filter((r) => !r.hazard);
+    const pool = plain.length && rng() < 0.75 ? plain : fork.routes;
+    where = pool[Math.floor(rng() * pool.length)].id;
+  } else if (lvl >= 3 && !state.fork_open && rng() < 0.3) {
+    where = 'room';
+  } else {
+    return null;
+  }
+  const favourites = BOOBY_FAVOURITES.find(([re]) => re.test(String(state.theme ?? '')))?.[1] ?? [];
+  const kinds = BOOBY_TYPES.filter((t) => (t !== 'decoy_up' || state.way_up) && (where !== 'room' || (t !== 'darts' && t !== 'ceiling_drop')));
+  const weighted = kinds.flatMap((t) => Array(favourites.includes(t) ? 4 : 1).fill(t));
+  return { type: weighted[Math.floor(rng() * weighted.length)], where };
 }

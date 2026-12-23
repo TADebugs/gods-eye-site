@@ -156,3 +156,44 @@ test('quipKeyFor maps game events to quip keys', () => {
   ];
   for (const [e, k] of cases) assert.equal(quipKeyFor(e), k, JSON.stringify(e));
 });
+
+// ---- Task 18: booby-trap taunts -------------------------------------------
+
+const BOOBY_KEYS = ['booby_trapdoor', 'booby_darts', 'booby_spring', 'booby_decoy', 'booby_ceiling'];
+
+test('every booby_* taunt is a question of at most 14 words, at least 4 per trap, clean', () => {
+  for (const k of BOOBY_KEYS) {
+    assert.ok(STAND_IN_QUIPS[k]?.length >= 4, k);
+    for (const line of STAND_IN_QUIPS[k]) {
+      assert.ok(line.endsWith('?'), line);
+      assert.ok(line.split(/\s+/).length <= 14, line);
+      const words = line.toLowerCase().replace(/[^a-z\s']/g, ' ').split(/\s+/);
+      assert.ok(!words.some((w) => BAD.includes(w)), line);
+    }
+  }
+});
+
+test('quipKeyFor maps a booby event to its trap key, and a repeat to nothing', () => {
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'trapdoor' }), 'booby_trapdoor');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'darts' }), 'booby_darts');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'spring' }), 'booby_spring');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'decoy_up' }), 'booby_decoy');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'ceiling_drop' }), 'booby_ceiling');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'darts', repeat: true }), null);
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'nope' }), null);
+});
+
+test('a forced taunt jumps the 6 s gap, still one line per call, and never runs dry', () => {
+  const q = createQuipper();
+  assert.ok(q.say('fell', 0));
+  assert.equal(q.say('booby_spring', 100), null, 'the gap holds for ordinary lines');
+  const seen = new Set();
+  for (let n = 0; n < STAND_IN_QUIPS.booby_spring.length + 2; n++) {
+    const line = q.say('booby_spring', 200 + n, { force: true });
+    assert.ok(line, `forced line ${n}`);
+    assert.ok(STAND_IN_QUIPS.booby_spring.includes(line));
+    seen.add(line);
+  }
+  assert.equal(seen.size, STAND_IN_QUIPS.booby_spring.length, 'every line before any repeats');
+  assert.equal(q.say('fell', 3000), null, 'a taunt restarts the gap');
+});

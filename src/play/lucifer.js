@@ -96,6 +96,47 @@ export const STAND_IN_QUIPS = {
     'Do you test the walls, or only lean on them?',
     'That doorway looked wrong. Did you not think so?',
   ],
+  // Hidden booby traps (booby.js): the taunt lands the moment one springs.
+  booby_trapdoor: [
+    'Did you think the floor owed you anything?',
+    'Was that tile load-bearing, or just optimistic?',
+    'How long have you trusted floors without asking them first?',
+    'Do you always step where the floor looks most sure of itself?',
+    'Did the floor seem a little too ordinary to be true?',
+    'Is falling a plan now, or still just a hobby?',
+  ],
+  booby_darts: [
+    'Was that click not polite enough?',
+    'Did the click sound like a suggestion to you?',
+    'When a wall clicks at you, do you usually stay for the rest?',
+    'Did you think these walls were only for leaning on?',
+    'Were you waiting for the darts to introduce themselves?',
+    'Did you think the click was the whole trap?',
+  ],
+  booby_spring: [
+    'Going somewhere?',
+    'Did you want to go that way, or did the floor decide?',
+    'Was that progress, or a very confident step backwards?',
+    'Shall we call that a jump, or a refund?',
+    'Did you enjoy the flight more than the landing?',
+    'Does the floor here seem to have opinions about your direction?',
+  ],
+  booby_decoy: [
+    'Did the green light look honest to you?',
+    'Do you run toward every green light that asks nicely?',
+    'Did it seem odd that the way up was this easy?',
+    'Since when does anything in here want you to leave?',
+    'Did you read the light, or just its colour?',
+    'Was it the glow that convinced you, or the hope?',
+  ],
+  booby_ceiling: [
+    'Not planning to go back, were you?',
+    'Did you need the way back, or was it sentimental?',
+    'Did you look up even once, or only forward?',
+    'Who told you the ceiling was finished?',
+    'Is a door behind you still a door, or just a memory?',
+    'Did you want a choice, or was forward fine?',
+  ],
 };
 
 export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) {
@@ -116,9 +157,15 @@ export function createQuipper({ pools = STAND_IN_QUIPS, minGapMs = 6000 } = {}) 
           .filter((l) => l.endsWith('?') && l.split(/\s+/).length <= 14);
       }
     },
-    say(eventType, now) {
-      if (now - last < minGapMs) return null;
-      const line = take(plan[eventType]) ?? take(pools[eventType]);
+    // force: a booby trap's taunt is the punchline, so it jumps the gap (still
+    // one line per call) and, once every line has been heard, starts over.
+    say(eventType, now, { force = false } = {}) {
+      if (!force && now - last < minGapMs) return null;
+      let line = take(plan[eventType]) ?? take(pools[eventType]);
+      if (!line && force) {
+        for (const l of [...(plan[eventType] ?? []), ...(pools[eventType] ?? [])]) used.delete(l);
+        line = take(plan[eventType]) ?? take(pools[eventType]);
+      }
       if (!line) return null;
       used.add(line);
       last = now;
@@ -134,8 +181,12 @@ const QUIP_FOR = {
   ambush_woke: 'ambushed', wrong_wall: 'wrong_wall',
 };
 const QUIP_FOR_HIT = { lava: 'burned', saw: 'cut', spikes: 'spiked' };
+const QUIP_FOR_BOOBY = {
+  trapdoor: 'booby_trapdoor', darts: 'booby_darts', spring: 'booby_spring', decoy_up: 'booby_decoy', ceiling_drop: 'booby_ceiling',
+};
 export function quipKeyFor(e) {
   if (!e || typeof e !== 'object') return null;
+  if (e.type === 'booby') return e.repeat ? null : QUIP_FOR_BOOBY[e.kind] ?? null; // re-armed darts don't taunt twice
   if (e.type === 'hazard_hit') return QUIP_FOR_HIT[hazardName(e.hazard)] ?? null;
   return QUIP_FOR[e.type] ?? null;
 }

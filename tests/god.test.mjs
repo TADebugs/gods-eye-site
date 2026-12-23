@@ -258,3 +258,70 @@ test('crack_due: the stand-in asks the crack line on that look, and only then', 
     assert.ok(!CRACK_LINES.includes(standIn(stateAt(level, toCell(0, 0), { level: 5, crack_due: true }), mulberry32(seed)).lucifer_question));
   }
 });
+
+// ---- Task 18: more visible traps early, and hidden booby traps -------------
+import { BOOBY_TYPES } from '../src/play/booby.js';
+
+test('levels 1-4: every two-road fork traps exactly one road (never the way-up road on 1-2)', () => {
+  const level = sample();
+  let forks = 0;
+  for (let lvl = 1; lvl <= 4; lvl++) {
+    for (let seed = 1; seed <= 60; seed++) {
+      for (const habit of [undefined, { roads: { left: 4, right: 0 } }]) {
+        const plan = standIn(stateAt(level, toCell(0, 0), { level: lvl, habits: habit }), mulberry32(seed));
+        if (plan.fork?.routes.length !== 2) continue;
+        forks++;
+        assert.equal(hazardsOf(plan).length, 1, `level ${lvl} seed ${seed}`);
+        if (lvl <= 2) for (const r of plan.fork.routes) if (r.way_up) assert.equal(r.hazard, null);
+      }
+    }
+  }
+  assert.ok(forks > 100, `two-road forks seen: ${forks}`);
+});
+
+test('the stand-in hides a booby trap when it builds a fork, on a road, from the booby types', () => {
+  const level = sample();
+  const kinds = new Set();
+  let forks = 0;
+  for (let seed = 1; seed <= 80; seed++) {
+    for (const lvl of [1, 2]) {
+      const plan = standIn(stateAt(level, toCell(0, 0), { level: lvl, booby_budget: 1 }), mulberry32(seed));
+      if (!plan.fork) { assert.equal(plan.booby ?? null, null); continue; }
+      forks++;
+      assert.ok(plan.booby, `level ${lvl} seed ${seed}: no booby`);
+      assert.ok(BOOBY_TYPES.includes(plan.booby.type), plan.booby.type);
+      assert.ok(plan.fork.routes.some((r) => r.id === plan.booby.where), plan.booby.where);
+      assert.notEqual(plan.booby.type, 'decoy_up', 'no way up yet: no decoy');
+      kinds.add(plan.booby.type);
+    }
+  }
+  assert.ok(forks > 50);
+  assert.ok(kinds.size >= 3, [...kinds].join());
+});
+
+test('the stand-in hides nothing with no budget left, and never in the start room on levels 1-2', () => {
+  const level = sample();
+  for (let seed = 1; seed <= 60; seed++) {
+    assert.equal(standIn(stateAt(level, toCell(0, 0), { level: 3, booby_budget: 0 }), mulberry32(seed)).booby ?? null, null);
+    for (const lvl of [1, 2]) {
+      const plan = standIn(stateAt(level, toCell(0, 0), { level: lvl, booby_budget: 1, fork_open: true }), mulberry32(seed));
+      assert.equal(plan.booby ?? null, null, `level ${lvl}: nothing while no space is built`);
+    }
+  }
+});
+
+test("the stand-in leans on the theme's favourite booby traps", () => {
+  const level = sample();
+  const count = (theme) => {
+    const n = {};
+    for (let seed = 1; seed <= 200; seed++) {
+      const plan = standIn(stateAt(level, toCell(0, 0), { level: 3, booby_budget: 2, theme, way_up: { block: 'B3' } }), mulberry32(seed));
+      if (plan.booby) n[plan.booby.type] = (n[plan.booby.type] ?? 0) + 1;
+    }
+    return n;
+  };
+  const voidN = count('Checkered Void');
+  const foundry = count('Foundry');
+  assert.ok((voidN.decoy_up ?? 0) + (voidN.spring ?? 0) > (voidN.darts ?? 0) + (voidN.ceiling_drop ?? 0), JSON.stringify(voidN));
+  assert.ok((foundry.darts ?? 0) + (foundry.ceiling_drop ?? 0) > (foundry.decoy_up ?? 0) + (foundry.spring ?? 0), JSON.stringify(foundry));
+});
