@@ -417,6 +417,7 @@ async function look(now, reason) {
   const entry = {
     at: Math.round((performance.now() - run.startedAt) / 1000), level: run.number, views, plan, applied,
     reason, hpAt: player.hp, killsAt: run.killsTotal, damageAt: run.damageTaken,
+    crack: state.crack_due, // the private lore note went with this look: its reasoning stays out of the recap
   };
   run.looks.push(entry);
 
@@ -1342,8 +1343,11 @@ function showRecap() {
     li.querySelector('.look-luc').textContent = `LUCIFER — ${l.plan.lucifer_question}`;
     li.querySelector('.look-orders').textContent = l.applied.length ? l.applied.map((x) => `→ ${x.summary}`).join('\n') : '→ GOD built nothing and made it wait';
     li.querySelector('.look-orders').style.whiteSpace = 'pre-line';
-    li.querySelector('.look-why').textContent = l.plan.reasoning ?? '';
+    // A crack look's reasoning may brush the lore the note says never to explain: withheld.
+    const why = l.crack && l.plan.source === 'live' ? 'GOD keeps this look’s reasoning to himself.' : l.plan.reasoning ?? '';
+    li.querySelector('.look-why').textContent = why;
     const { views, ok, reason, ...raw } = l.plan; // capture data and the call's bookkeeping aren't GOD's plan
+    if (l.crack && l.plan.source === 'live') raw.reasoning = '(withheld)';
     li.querySelector('pre').textContent = JSON.stringify(raw, null, 2);
     return li;
   });
