@@ -44,6 +44,7 @@ const enemies = createEnemies(gfx.scene, {
   onKill(enemy) {
     run.killsTotal++;
     run.killsLevel++;
+    updateLevelHud();
     if (enemy.type === 'fox') toast('THE FOX DROPPED A HEAL', false, 1600);
   },
   onSummon(fox) {
@@ -63,6 +64,17 @@ const enemies = createEnemies(gfx.scene, {
 });
 
 // ---------- levels and runs ----------
+// The way up is earned: destroy this many of GOD's enemies on the level
+// (4 on level 1, one more each level, at most 8), or survive 3 minutes.
+const KILLS_TO_CLEAR = (n) => Math.min(3 + n, 8);
+const LEVEL_TIMEOUT_MS = 180000;
+
+function updateLevelHud() {
+  const need = KILLS_TO_CLEAR(run.number);
+  const done = run.level?.wayUp ? 'THE WAY UP IS OPEN' : `ANGELS ${Math.min(run.killsLevel, need)}/${need}`;
+  $('level').textContent = `LEVEL ${run.number} · ${done}`;
+}
+
 function startLevel(number) {
   gfx.clearWorld();
   enemies.clear();
@@ -81,7 +93,7 @@ function startLevel(number) {
   const now = performance.now();
   nextLookAt = now + CADENCE.firstLookMs;
   lastLookAt = now - CADENCE.minGapMs;
-  $('level').textContent = `LEVEL ${number}`;
+  updateLevelHud();
   run.highest = Math.max(run.highest, number);
   drawMap(true);
 }
@@ -123,11 +135,11 @@ function aliveCounts() { return enemies.counts(); }
 
 function levelCleared() {
   const alive = aliveCounts();
-  return run.spawnedThisLevel > 0 && alive.white + alive.red + alive.fox === 0 && pending.length === 0;
+  return run.killsLevel >= KILLS_TO_CLEAR(run.number) && alive.white + alive.red + alive.fox === 0 && pending.length === 0;
 }
 
 function mustOpenWayUp(now) {
-  return !run.level.wayUp && (levelCleared() || now - run.levelStartedAt > 150000);
+  return !run.level.wayUp && (levelCleared() || now - run.levelStartedAt > LEVEL_TIMEOUT_MS);
 }
 
 function facing() {
@@ -146,9 +158,9 @@ function godState(now) {
     alive,
     player: { block: blockAt(run.level, cell[0], cell[1]), facing: facing(), near_exit: nearExit?.id ?? null },
     enemies: enemies.list.map((e) => ({ type: e.type, block: blockAt(run.level, ...toCell(e.x, e.z)) })),
-    covenant: { level_cleared: levelCleared(), must_open_way_up: mustOpenWayUp(now) },
+    covenant: { kills_needed: KILLS_TO_CLEAR(run.number), level_cleared: levelCleared(), must_open_way_up: mustOpenWayUp(now) },
     looks_this_level: run.looks.filter((l) => l.level === run.number).length,
-  });
+  }, cell);
 }
 
 function history() {
@@ -191,6 +203,7 @@ async function look(now, reason) {
       const forced = forceWayUp(run.level, toCell(player.x, player.z));
       if (forced.ok) {
         gfx.setWayUp(run.level.wayUp);
+        updateLevelHud();
         entry.applied.push({ summary: 'THE COVENANT forced a way up', ok: true });
         toast('THE COVENANT FORCES GOD’S HAND: A WAY UP', false, 2600);
       }
@@ -217,8 +230,10 @@ function executePlan(plan) {
   const applied = [];
   let prevBlock = null;
   let lastNew = null;
+  const earned = mustOpenWayUp(performance.now());
   for (const order of plan.build ?? []) {
-    const res = applyBuild(level, order, prevBlock);
+    // The way up is earned, never given early (kill quota or timeout).
+    const res = order.op === 'way_up' && !earned ? { ok: false, note: 'not earned yet' } : applyBuild(level, order, prevBlock);
     const what = order.op === 'way_up' ? `way up in ${order.block}` : order.op === 'seal' ? `seal ${order.exit}` : `${order.dead_end ? 'dead-end ' : ''}${order.op} from ${order.exit}${order.length ? ` (${order.length})` : ''}${order.size ? ` (${order.size}×${order.size})` : ''}`;
     applied.push({ summary: res.ok ? what : `${what}: refused, ${res.note}`, ok: res.ok, note: res.note });
     if (!res.ok) continue;
@@ -233,12 +248,13 @@ function executePlan(plan) {
       const owner = level.blocks.find((b) => b.exits.includes(res.sealed));
       if (owner) gfx.refreshBlock(level, owner);
     }
-    if (res.wayUp) gfx.setWayUp(level.wayUp);
+    if (res.wayUp) { gfx.setWayUp(level.wayUp); updateLevelHud(); }
   }
 
   const now = performance.now();
   for (const s of plan.spawns ?? []) {
-    const block = s.block === 'new' ? lastNew?.id ?? level.blocks[level.blocks.length - 1].id : s.block;
+    const here = blockAt(level, ...toCell(player.x, player.z)) ?? 'B1';
+    const block = s.block === 'new' ? lastNew?.id ?? here : level.blocks.some((b) => b.id === s.block) ? s.block : here;
     pending.push({ type: s.enemy, block, at: now + Math.min(18, Math.max(0, s.delay_seconds)) * 1000 });
     applied.push({ summary: `${s.enemy} in ${block} after ${s.delay_seconds}s`, ok: true });
   }

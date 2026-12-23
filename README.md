@@ -10,7 +10,7 @@ God's Eye is a Unity game where an AI is the architect and ruler of the dungeon.
 - Every 20 seconds, and whenever you linger at a wall seam, **GOD looks**: the page captures two small frames (your first-person view and a camera above you) plus the level's state, and sends them to a vision model.
 - GOD answers with a JSON plan: corridors and rooms to raise, exits to seal, angels to send, the torch and fog mood, and when the way up appears. The page validates every order against the grid before building it.
 - **LUCIFER** sees the same frames but may only ask questions. His question appears as a subtitle.
-- **The Covenant** keeps GOD fair: after you clear a level (or 150 s), he must open the way up, and he can never seal the last open exit.
+- **The Covenant** keeps GOD fair: destroy enough of his enemies on a level (4 on level 1, one more per level, up to 8) or survive 3 minutes, and he must open the way up. He can never give it early, and he can never seal the last open exit.
 - Climb as high as you can. When you die, the recap shows every look GOD took, what he saw, and what he decided.
 
 ## Enemies

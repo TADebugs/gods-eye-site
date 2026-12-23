@@ -46,8 +46,14 @@ export function standIn(state) {
     intent = 'The Covenant binds me. Let it climb.';
     question = 'Why would something that wants you gone show you the way up?';
   } else {
-    const near = exits.find((e) => e.id === state.player?.near_exit);
-    const exit = near ?? exits.sort((a, b) => b.max_corridor - a.max_corridor)[0];
+    // Build where the player is: the seam they stand at, else the nearest
+    // exit on foot that has room to grow (a coin flip between the two
+    // nearest keeps it from being predictable).
+    const near = exits.find((e) => e.id === state.player?.near_exit && e.max_corridor >= 2);
+    const usable = exits.filter((e) => e.max_corridor >= 2 && e.distance_m !== null)
+      .sort((a, b) => (a.distance_m ?? 99) - (b.distance_m ?? 99));
+    const pickNearby = usable.length > 1 && (usable[1].distance_m ?? 99) - (usable[0].distance_m ?? 99) <= 3 && Math.random() < 0.5 ? usable[1] : usable[0];
+    const exit = near ?? pickNearby;
     if (exit && exit.max_corridor >= 2) {
       const decoy = (state.blocks?.length ?? 0) > 4 && Math.random() < 0.25;
       build.push({ op: 'corridor', exit: exit.id, length: Math.min(exit.max_corridor, 3 + Math.floor(Math.random() * 3)), dead_end: decoy, block: null, size: null });
@@ -60,7 +66,8 @@ export function standIn(state) {
     }
   }
 
-  const target = build.some((b) => b.op === 'room') ? 'new' : rooms[rooms.length - 1]?.id ?? 'B1';
+  // Angels come out of what GOD just built, or straight into the player's block.
+  const target = build.some((b) => b.op === 'room' || b.op === 'corridor') ? 'new' : state.player?.block ?? 'B1';
   if (totalAlive < 3) {
     if ((state.kills_level ?? 0) >= 3 && alive.red === 0) {
       spawns.push({ enemy: 'red', block: target, delay_seconds: 4 });

@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import { CELL, canStand, lineOfSight, nextStep, toCell, toWorld } from './grid.js';
 
 export const RULES = {
-  white: { speed: 3, chase: 22, reach: 1.7, damage: 2, cooldown: 1.5, max: 3 },
-  red: { speed: 2.5, chase: 22, reach: 1.7, damage: 5, cooldown: 2, gazeCone: 22.5, freeze: 3, freezeCooldown: 2, max: 1 },
+  white: { speed: 3, reach: 1.7, damage: 2, cooldown: 1.5, max: 3 },
+  red: { speed: 2.5, sight: 22, reach: 1.7, damage: 5, cooldown: 2, gazeCone: 22.5, freeze: 3, freezeCooldown: 2, max: 1 },
   fox: { speed: 5, flee: 12, summonAfter: 60, max: 1 },
 };
 
@@ -201,7 +201,10 @@ export function createEnemies(scene, hooks) {
     const nz = enemy.z + (dz / d) * s;
     if (canStand(level, enemy.x, enemy.z, nx, enemy.z, 0.3)) enemy.x = nx;
     if (canStand(level, enemy.x, enemy.z, enemy.x, nz, 0.3)) enemy.z = nz;
-    enemy.mesh.rotation.y = Math.atan2(-dx, -dz);
+    // Turn toward the walking direction smoothly instead of snapping.
+    const want = Math.atan2(-dx, -dz);
+    const turn = Math.atan2(Math.sin(want - enemy.mesh.rotation.y), Math.cos(want - enemy.mesh.rotation.y));
+    enemy.mesh.rotation.y += turn * Math.min(1, dt * 8);
   }
 
   function chaseTarget(level, enemy, player) {
@@ -224,7 +227,7 @@ export function createEnemies(scene, hooks) {
         const dist = to.length();
         const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
         const angle = THREE.MathUtils.radToDeg(forward.angleTo(to.normalize()));
-        if (dist < RULES.red.chase && angle < RULES.red.gazeCone && lineOfSight(level, player.x, player.z, red.x, red.z)) {
+        if (dist < RULES.red.sight && angle < RULES.red.gazeCone && lineOfSight(level, player.x, player.z, red.x, red.z)) {
           freezeUntil = now + RULES.red.freeze * 1000;
           freezeCooldownUntil = freezeUntil + RULES.red.freezeCooldown * 1000;
           hooks.onFreeze(RULES.red.freeze);
@@ -258,7 +261,9 @@ export function createEnemies(scene, hooks) {
           if (best) step(enemy, level, best.x, best.z, r.speed, dt);
         }
       } else if (!(enemy.type === 'red' && frozen)) {
-        if (dist < r.chase && dist > 1.1) {
+        // GOD's angels always know where you are: they hunt along the
+        // corridors from anywhere in the dungeon, not only within sight.
+        if (dist > 1.1) {
           const target = chaseTarget(level, enemy, player);
           if (target) step(enemy, level, target[0], target[1], r.speed, dt);
         }

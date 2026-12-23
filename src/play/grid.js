@@ -230,6 +230,24 @@ export function lineOfSight(level, ax, az, bx, bz) {
   return true;
 }
 
+// Walking distance (in cells) from one cell to every reachable cell.
+export function pathDistances(level, from) {
+  const dist = new Map([[key(from[0], from[1]), 0]]);
+  const queue = [from];
+  while (queue.length) {
+    const cur = queue.shift();
+    const d = dist.get(key(cur[0], cur[1]));
+    for (const { di, dj } of Object.values(DIRS)) {
+      const nb = [cur[0] + di, cur[1] + dj];
+      const k = key(nb[0], nb[1]);
+      if (dist.has(k) || !level.cells.has(k) || !isOpen(level, cur, nb)) continue;
+      dist.set(k, d + 1);
+      queue.push(nb);
+    }
+  }
+  return dist;
+}
+
 // Breadth-first search over open edges; returns the next cell to walk toward.
 export function nextStep(level, from, to) {
   const start = key(from[0], from[1]);
@@ -256,18 +274,23 @@ export function nextStep(level, from, to) {
   return null;
 }
 
-// Cells far enough from the player to spawn on (Covenant: never within 4 m).
+// Where an angel appears in a block: the cell nearest the player on foot,
+// but never within 5 m of them (the Covenant). Falls back to the nearest
+// such cell anywhere in the level.
 export function spawnCell(level, blockId, playerX, playerZ) {
-  const block = level.blocks.find((b) => b.id === blockId) ?? level.blocks[level.blocks.length - 1];
-  const cells = [...block.cells].sort(() => Math.random() - 0.5);
-  const far = cells.find(([i, j]) => Math.hypot(i * CELL - playerX, j * CELL - playerZ) >= 4);
-  if (far) return far;
-  const anywhere = level.blocks.flatMap((b) => b.cells).find(([i, j]) => Math.hypot(i * CELL - playerX, j * CELL - playerZ) >= 6);
-  return anywhere ?? null;
+  const from = toCell(playerX, playerZ);
+  const dist = pathDistances(level, from);
+  const ok = ([i, j]) => Math.hypot(i * CELL - playerX, j * CELL - playerZ) >= 5;
+  const byNearness = (cells) => cells.filter(ok).sort((a, b) => (dist.get(key(a[0], a[1])) ?? 1e9) - (dist.get(key(b[0], b[1])) ?? 1e9));
+  const block = level.blocks.find((b) => b.id === blockId);
+  const inBlock = block ? byNearness(block.cells) : [];
+  if (inBlock.length) return inBlock[Math.floor(Math.random() * Math.min(2, inBlock.length))];
+  return byNearness(level.blocks.flatMap((b) => b.cells))[0] ?? null;
 }
 
 // What GOD is told about the level, in compact JSON.
-export function describe(level, extra) {
+export function describe(level, extra, playerCell = null) {
+  const dist = playerCell ? pathDistances(level, playerCell) : null;
   return {
     level: level.number,
     blocks: level.blocks.map((b) => (b.kind === 'room'
@@ -275,7 +298,8 @@ export function describe(level, extra) {
       : { id: b.id, kind: 'corridor', length: b.length, dead_end: b.deadEnd || undefined })),
     open_exits: openExits(level).map((e) => {
       const space = spaceAhead(level, e);
-      return { id: e.id, facing: e.dir, max_corridor: space.corridor, max_room: space.room };
+      const steps = dist?.get(key(e.cell[0], e.cell[1]));
+      return { id: e.id, facing: e.dir, max_corridor: space.corridor, max_room: space.room, ...(dist ? { distance_m: steps === undefined ? null : steps * CELL } : {}) };
     }),
     way_up: level.wayUp ? { block: level.wayUp.block } : null,
     ...extra,
