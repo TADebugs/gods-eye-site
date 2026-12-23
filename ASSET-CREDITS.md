@@ -8,7 +8,6 @@
   - Checkered Void walls: **White Plaster 02** by Rob Tuytel (the plan named `white_plaster`, which Poly Haven doesn't have; this is the nearest match). https://polyhaven.com/a/white_plaster_02 — the Void's checker floor is drawn in code.
   - Foundry floor: **Metal Plate** by Rob Tuytel. https://polyhaven.com/a/metal_plate
   - Foundry walls: **Rusty Metal 02** by Rob Tuytel. https://polyhaven.com/a/rusty_metal_02 (the plan had these two the other way round; the diamond tread plate reads as a floor)
-  - `public/assets/cc0/monastery-floor.jpg` (Monastery Stone Floor, the earlier single texture) is no longer loaded by the game.
 - **Kenney, Modular Dungeon Kit 2.0**, CC0. Kept in `public/assets/cc0/kenney/` for the planned stairs and multi-floor stage; not loaded by the current build. License: `public/assets/cc0/kenney/License.txt`.
   https://kenney.nl/assets/modular-dungeon-kit
 - **The Observer** (`public/assets/observer.glb`, the eye on the landing page) was modelled for this site in Blender from `tools/build_observer.py`.

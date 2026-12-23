@@ -6,7 +6,7 @@ import { CELL, DIRS, isOpen } from './grid.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createPost, DEFAULT_GRADING } from './post.js';
 import { texturePaths } from './themes.js';
-import { emberGeometry, emberMaterial, emberPoints } from './lava-art.js';
+import { emberGeometry, emberMaterial, emberPoints, setLavaGlow } from './lava-art.js';
 
 const WALL_H = 5.4;
 const RISE_MS = 1300;
@@ -67,6 +67,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
   let glowOn = false;
   function setGlow(on) {
     glowOn = on;
+    setLavaGlow(on);
     for (const g of glows) g.material.color.copy(g.base).multiplyScalar(on ? g.boost : 1);
   }
   function addGlow(material, boost) {
@@ -147,13 +148,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
       ceiling.layers.set(2);
       group.add(ceiling);
     }
-    if (theme?.water) {
-      // Ankle-deep water: a glassy sheet whose ripples catch the torches.
-      const water = new THREE.Mesh(cellUv(new THREE.PlaneGeometry(w, h), 1).rotateX(-Math.PI / 2), mat.water);
-      water.position.set(cx, 0.09, cz);
-      water.renderOrder = 1;
-      group.add(water);
-    }
+    if (theme?.water) addWater(group, block);
     if (theme?.embers && block.kind === 'room') {
       // Sparks drift up from the floor (they share the lava embers' clock).
       const sparks = emberPoints(emberGeometry(22 * block.w * block.h, w / 2 - 0.3, h / 2 - 0.3), emberMat());
@@ -186,11 +181,42 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     return group;
   }
 
+  // Ankle-deep water: a glassy sheet whose ripples catch the torches. Cells a
+  // trap has cut out (dropping tiles carry their own water) stay dry.
+  const waterCuts = new Map(); // block id -> Set of "i,j"
+  function addWater(group, block) {
+    const cut = waterCuts.get(block.id);
+    const sheet = (x, z, w, h) => {
+      const water = new THREE.Mesh(cellUv(new THREE.PlaneGeometry(w, h), 1).rotateX(-Math.PI / 2), mat.water);
+      water.position.set(x, 0.09, z);
+      water.renderOrder = 1;
+      water.userData.water = true;
+      group.add(water);
+    };
+    if (!cut) {
+      sheet((block.i0 + (block.w - 1) / 2) * CELL, (block.j0 + (block.h - 1) / 2) * CELL, block.w * CELL, block.h * CELL);
+      return;
+    }
+    for (const [i, j] of block.cells) if (!cut.has(`${i},${j}`)) sheet(i * CELL, j * CELL, CELL, CELL);
+  }
+
+  function cutWater(blockId, cells) {
+    if (!theme?.water) return;
+    const cut = waterCuts.get(blockId) ?? new Set();
+    for (const [i, j] of cells) cut.add(`${i},${j}`);
+    waterCuts.set(blockId, cut);
+    const entry = blockMeshes.get(blockId);
+    const block = entry?.block;
+    if (!entry || !block) return;
+    for (const o of entry.group.children.filter((c) => c.userData.water)) { entry.group.remove(o); o.geometry.dispose(); }
+    addWater(entry.group, block);
+  }
+
   function addBlock(level, block, animate = true) {
     const group = buildBlockGroup(level, block);
     if (animate) group.position.y = -WALL_H - 0.5;
     world.add(group);
-    blockMeshes.set(block.id, { group, born: animate ? performance.now() : 0 });
+    blockMeshes.set(block.id, { group, block, born: animate ? performance.now() : 0 });
   }
 
   function refreshBlock(level, block) {
@@ -202,7 +228,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     const group = buildBlockGroup(level, block);
     group.position.y = old.group.position.y;
     world.add(group);
-    blockMeshes.set(block.id, { group, born: old.born });
+    blockMeshes.set(block.id, { group, block, born: old.born });
   }
 
   function dropBlock(id) {
@@ -211,6 +237,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     world.remove(entry.group);
     disposeGroup(entry.group);
     blockMeshes.delete(id);
+    waterCuts.delete(id);
     for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === id) torchSpots.splice(k, 1);
   }
 
@@ -474,20 +501,25 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     }
     dropOtherTextures(t.id);
     const ready = texSets.get(t.id)?.set;
+    const promise = loadThemeTextures(t);
+    const entry = texSets.get(t.id);
     const show = (set) => {
-      if (theme !== t) return;
+      // Themes are singletons: after A -> B -> A an old load of A must not
+      // put its (disposed) maps back, so the cache entry has to match too.
+      if (theme !== t || texSets.get(t.id) !== entry) return;
       setSurface(mat.floor, t.textures.floor, set?.floor ?? null);
       setSurface(mat.wall, t.textures.wall, set?.wall ?? null);
       // The ceiling is the wall's stone, much darker.
       setSurface(mat.ceiling, { ...t.textures.wall, env: 0 }, set?.wall ?? null, t.ceiling);
     };
     if (!same || !ready) show(ready ?? null);
-    return loadThemeTextures(t).then(show);
+    return promise.then(show);
   }
 
   function clearWorld() {
     for (const { group } of blockMeshes.values()) { world.remove(group); disposeGroup(group); }
     blockMeshes.clear();
+    waterCuts.clear();
     torchSpots.length = 0;
     for (const s of slams) { world.remove(s.slab); disposeGroup(s.slab); }
     slams.length = 0;
@@ -667,7 +699,7 @@ export function createRenderer(canvas, { reduced = () => false } = {}) {
     setGlow(post.quality !== 'low');
   }
 
-  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
+  return { render: post.render, post, setQuality, addGlow, envMap, applyTheme, loadThemeTextures, cutWater, surfaces: () => ({ floor: mat.floor, water: theme?.water ? mat.water : null }), get theme() { return theme; }, renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize, blockY, addTorch, removeTorches };
 }
 
 // Box (or plane, faces = 1) UVs in 3 m cells on every face, so one shared

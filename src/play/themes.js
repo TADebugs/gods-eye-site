@@ -8,7 +8,8 @@
 //   tint      colour multiplied over the diffuse map once it has loaded
 //   gain      extra multiplier on tint (above 1 lifts an inherently dark map)
 //   fallback  flat colour shown while the maps load (close to the map's mean, so no flash)
-//   tile      metres one texture repeat covers (geometry UVs are in 3 m cells)
+//   tile      metres one texture repeat covers: 3, 1.5 or 1, so a whole number
+//             of repeats fits each 3 m cell and walls don't jump at every box edge
 //   roughness multiplier on the roughness map (or the value, with no map)
 //   metalness, normal (normal-map strength), env (reflection strength, 0 = none)
 // grading: post.js setGrading values over DEFAULT_GRADING.
@@ -35,7 +36,7 @@ export const THEMES = {
     ceiling: 0x2a2630,
     textures: {
       floor: { asset: 'monastery_stone_floor', tint: 0xa8a2b0, fallback: 0x5e5650, tile: 3, roughness: 1, normal: 1.1 },
-      wall: { asset: 'castle_wall_slates', tint: 0x9490b4, fallback: 0x56505c, tile: 2.6, roughness: 1, normal: 1.3 },
+      wall: { asset: 'castle_wall_slates', tint: 0x9490b4, fallback: 0x56505c, tile: 3, roughness: 1, normal: 1.3 },
     },
     grading: {
       shadows: [0.016, -0.006, 0.04], // violet in the darks
@@ -68,7 +69,7 @@ export const THEMES = {
     ceiling: 0x14201e,
     textures: {
       floor: { asset: 'mossy_cobblestone', tint: 0x9ab0a8, fallback: 0x4a5448, tile: 3, roughness: 0.55, normal: 1.1 },
-      wall: { asset: 'mossy_brick', tint: 0xd8f0e8, gain: 1.6, fallback: 0x34402e, tile: 2.4, roughness: 0.8, normal: 1.4 },
+      wall: { asset: 'mossy_brick', tint: 0xd8f0e8, gain: 2.4, fallback: 0x3c4a36, tile: 3, roughness: 0.8, normal: 1.4 },
     },
     grading: {
       shadows: [-0.02, 0.012, 0.03], // deep teal
@@ -123,7 +124,7 @@ export const THEMES = {
     sky: 0x0a0402,
     hemi: { sky: 0x40363a, ground: 0xd8601e, intensity: 2.6 },
     torch: 0xff8a3a,
-    torchBase: 18,
+    torchBase: 11, // low: a torch 1.3 m from a corridor's iron walls otherwise blows out
     flame: 0xff7a2a,
     lantern: 0xffc080,
     exposure: 1.6,
@@ -135,7 +136,7 @@ export const THEMES = {
     ceiling: 0x1a120e,
     textures: {
       floor: { asset: 'metal_plate', tint: 0xb8a89c, fallback: 0x4a3a30, tile: 1.5, roughness: 0.9, metalness: 0.55, normal: 1.2, env: 0.25 },
-      wall: { asset: 'rusty_metal_02', tint: 0x6a625e, fallback: 0x4a3a32, tile: 3, roughness: 0.9, metalness: 0.55, normal: 1.2, env: 0.2 },
+      wall: { asset: 'rusty_metal_02', tint: 0x6a625e, fallback: 0x4a3a32, tile: 3, roughness: 0.95, metalness: 0.3, normal: 1.2, env: 0.2 },
     },
     grading: {
       shadows: [0.02, -0.004, -0.018], // warm umber darks
@@ -168,4 +169,13 @@ export function texturePaths(theme) {
     return { diff: at('diff'), nor: at('nor'), rough: at('rough') };
   };
   return { floor: paths('floor'), wall: paths('wall') };
+}
+
+// The level a trap GOD asks for is built at: at most this cycle's hazard level
+// (Global Constraints: min(3, 1 + cycle)); a lower ask stands, anything
+// missing or not a number means the cycle's level.
+export function trapLevel(want, levelNumber) {
+  const cap = hazardLevelFor(levelNumber);
+  const n = typeof want === 'number' && Number.isFinite(want) ? Math.round(want) : cap;
+  return Math.max(1, Math.min(cap, n));
 }

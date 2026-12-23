@@ -8,7 +8,7 @@ import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
 import { applyDamage, earlyJump, placeHazard, rearmTiles, respawnPoint, stepHazards } from './hazards.js';
-import { themeFor } from './themes.js';
+import { hazardLevelFor, themeFor, trapLevel } from './themes.js';
 import { createHazardArt } from './hazard-art.js';
 import { createEventLog, createQuipper, crackFor, habits, quipKeyFor } from './lucifer.js';
 import { readQuality, stepQuality } from './quality.js';
@@ -77,6 +77,7 @@ let theme = themeFor(1).theme; // the level's dungeon (themes.js): look and trap
 // Traps: rules in hazards.js (level.hazards), their look in hazard-art.js.
 const hazardArt = createHazardArt(gfx.scene, {
   blockY: gfx.blockY, addTorch: gfx.addTorch, removeTorches: gfx.removeTorches, reduced: () => reducedQuery.matches, envMap: gfx.envMap, addGlow: gfx.addGlow,
+  surfaces: gfx.surfaces, cutWater: gfx.cutWater,
 });
 let hazardDebt = 0; // fractional lava damage not yet taken (HP stays a whole number)
 
@@ -153,6 +154,8 @@ function startLevel(number) {
   ({ theme } = themeFor(number));
   gfx.applyTheme(theme); // before the blocks: ceilings, water and embers are per block
   document.body.dataset.theme = theme.id;
+  $('frames').hidden = true; // last level's YOUR EYES / GOD'S EYE pictures wait for the next look
+  setText('intent', ''); // and so does GOD's line about the last level's roads
   run.level = createLevel(number);
   run.level.hazards = [];
   run.level.hazardMem = undefined;
@@ -246,6 +249,7 @@ function godState(now) {
     fork_open: Boolean(run.level.openFork),
     theme: theme.name,
     trap_set: theme.traps,
+    hazard_level: hazardLevelFor(run.number),
     events: eventLog.since(lastLookT).slice(-EVENTS_PER_LOOK),
     habits: habits(run.forkLog, eventLog),
     // Levels 4, 8, 12...: the first look of the level carries the crack question.
@@ -434,6 +438,8 @@ function placeRouteTrap(route, isWayUp) {
   // Only the theme's traps exist on this level: anything else becomes one of them.
   const swapped = theme.traps.includes(want.type) ? null : want.type;
   if (swapped) want.type = theme.traps[Math.floor(Math.random() * theme.traps.length)];
+  // The model's level is at most this cycle's hazard level.
+  want.level = trapLevel(want.level, run.number);
   const h = placeHazard(run.level, blockById(route.corridorId), { type: want.type, twist: Boolean(want.twist), level: want.level }, Math.random, theme);
   if (!h) return `${want.type}: refused, corridor too short`;
   route.hazardId = h.id;

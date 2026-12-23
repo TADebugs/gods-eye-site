@@ -10,6 +10,7 @@ import * as THREE from 'three';
 const NOISE = /* glsl */ `
   uniform float uTime;
   uniform float uHeat;
+  uniform float uGlow;
   varying vec3 vLavaW;
   varying vec2 vLavaFlow;
   float lh(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
@@ -80,11 +81,17 @@ const NOISE = /* glsl */ `
 
 const uTime = { value: 0 };
 const t0 = performance.now();
+// HDR lava cores and sparks are meant for bloom. With bloom off (low quality,
+// GOD's capture) tone mapping would turn them white, so they are dimmed to
+// read orange, like render.js does for seams and flames (setGlow).
+const uGlow = { value: 1 };
+export function setLavaGlow(on) { uGlow.value = on ? 1 : 0.42; }
 
 // Called as material.onBeforeCompile(...), so `this` is the material.
 function onBeforeCompile(shader) {
   shader.uniforms.uTime = uTime;
   shader.uniforms.uHeat = this.userData.heat;
+  shader.uniforms.uGlow = uGlow;
   shader.vertexShader = shader.vertexShader
     .replace('#include <common>', '#include <common>\nvarying vec3 vLavaW;\nvarying vec2 vLavaFlow;')
     .replace('#include <project_vertex>', `#include <project_vertex>
@@ -113,7 +120,7 @@ function onBeforeCompile(shader) {
         normal = normalize(abs(det) * normal - grad);
       }`)
     .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-      totalEmissiveRadiance = lavaRamp(lHot) + vec3(0.07, 0.004, 0.0) * lCold;`);
+      totalEmissiveRadiance = lavaRamp(lHot) * uGlow + vec3(0.07, 0.004, 0.0) * lCold;`);
 }
 
 // One material per heat uniform; they all compile to the same program.
@@ -182,6 +189,7 @@ export function emberMaterial() {
     fragmentShader: /* glsl */ `
       #include <common>
       #include <fog_pars_fragment>
+      uniform float uGlow;
       varying float vLife;
       void main() {
         float d = length(gl_PointCoord - 0.5);
@@ -191,7 +199,7 @@ export function emberMaterial() {
         float a = exp(-d * d * 28.0);
         float fade = smoothstep(0.0, 0.08, vLife) * (1.0 - smoothstep(0.55, 1.0, vLife));
         vec3 c = mix(vec3(2.6, 1.15, 0.28), vec3(1.2, 0.14, 0.02), smoothstep(0.1, 0.8, vLife));
-        gl_FragColor = vec4(c * a * fade, 1.0);
+        gl_FragColor = vec4(c * uGlow * a * fade, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         #ifdef USE_FOG
@@ -210,6 +218,7 @@ export function emberMaterial() {
     blending: THREE.AdditiveBlending,
   });
   m.uniforms.uTime = uTime; // shared clock (merge() above copies, so set after)
+  m.uniforms.uGlow = uGlow;
   return m;
 }
 

@@ -26,8 +26,10 @@ const flat = (geo) => geo.rotateX(-Math.PI / 2);
 // options: blockY(id) -> y offset of a block's meshes (they rise when built),
 // addTorch(key, x, z, opts) / removeTorches(key) to share render's light pool,
 // reduced() -> prefers-reduced-motion, envMap: a dim reflection for the metal traps,
-// addGlow(material, boost) to brighten a colour only while post-processing is on.
-export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false, envMap = null, addGlow = () => {} } = {}) {
+// addGlow(material, boost) to brighten a colour only while post-processing is on,
+// surfaces() -> { floor, water } the level's shared floor material and water
+// material (null when dry), cutWater(blockId, cells) keeps the water sheet off cells.
+export function createHazardArt(scene, { blockY = () => null, addTorch = () => {}, removeTorches = () => {}, reduced = () => false, envMap = null, addGlow = () => {}, surfaces = () => ({ floor: null, water: null }), cutWater = () => {} } = {}) {
   const root = new THREE.Group();
   scene.add(root);
   const entries = new Map(); // hazard id -> { h, group, owned, tick, torch, removeAt }
@@ -131,7 +133,12 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     const [a, b] = hazardSpan(h);
     const c = (a + b) / 2;
     const cold = h.variant === 'cold';
-    const surface = cold ? lavaMaterial(1) : mat.lava;
+    // The Void's lava is always the cold twist, and in that clean white place it
+    // shows as what it is: cooled basalt with faint dull seams, no light, no
+    // embers, no scorch. (Elsewhere the cold twist looks hot until found.)
+    const sullen = cold && styled === 'void';
+    const COLD_SEAMS = 0.24;
+    const surface = cold ? lavaMaterial(sullen ? COLD_SEAMS : 1) : mat.lava;
     const landingMat = lavaMaterial(0);
     owned.push(landingMat);
     if (cold) owned.push(surface);
@@ -149,12 +156,13 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     const landing = place(h, new THREE.Mesh(geo.lavaCell, landingMat), c + CELL, 0, 0.026);
     const landingEmbers = place(h, emberPoints(geo.embers, mat.embers), c + CELL, 0, 0.03);
     landing.visible = landingEmbers.visible = false;
+    if (sullen) scorch.visible = embers.visible = false;
     group.add(scorch, strip, ...lips, embers, landing, landingEmbers);
     const p = hazardToWorld(h, c, 0);
     let landedAt = null;
     let revealedAt = null;
     return {
-      torch: [p.x, p.z, LAVA_LIGHT],
+      torch: sullen ? null : [p.x, p.z, LAVA_LIGHT],
       tick(now, still) {
         const st = h.state;
         landing.visible = landingEmbers.visible = Boolean(st.landing);
@@ -167,7 +175,8 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
             removeTorches(torchKey(h)); // no light, no embers: it was never hot
             embers.visible = false;
           }
-          surface.userData.heat.value = still ? 0 : Math.max(0, 1 - (now - revealedAt) / COOL_MS);
+          const from = sullen ? COLD_SEAMS : 1;
+          surface.userData.heat.value = still ? 0 : Math.max(0, from * (1 - (now - revealedAt) / COOL_MS));
         }
       },
     };
@@ -293,18 +302,37 @@ export function createHazardArt(scene, { blockY = () => null, addTorch = () => {
     const pitGeo = flat(new THREE.PlaneGeometry(CELL - 0.04, b - a));
     owned.push(pitGeo);
     group.add(place(h, new THREE.Mesh(pitGeo, mat.pit), (a + b) / 2, 0, 0.004));
+    // Tiles are cut from the level's floor: the same material and maps, with
+    // UVs in the floor's world frame so the pattern runs on across them. On a
+    // flooded level each tile carries its own water and the sheet over the
+    // span is cut away, so a fallen tile leaves a hole in the water.
+    const { floor, water } = surfaces();
+    if (water) cutWater(h.corridorId, h.cells);
     const tiles = h.state.tiles.map((t, k) => {
-      const m = mat.tile.clone();
-      owned.push(m);
-      const mesh = place(h, new THREE.Mesh(geo.tile, m), a + (k + 0.5) * TILE_DEPTH, 0, 0);
+      const m = (floor ?? mat.tile).clone();
+      const g = geo.tile.clone();
+      owned.push(m, g);
+      const mesh = place(h, new THREE.Mesh(g, m), a + (k + 0.5) * TILE_DEPTH, 0, 0);
+      mesh.updateMatrix();
+      floorUv(g, mesh.matrix);
+      if (water) {
+        const wg = flat(new THREE.PlaneGeometry(CELL - 0.14, TILE_DEPTH - 0.12));
+        owned.push(wg);
+        const sheet = new THREE.Mesh(wg, water);
+        sheet.position.y = 0.09;
+        sheet.renderOrder = 1;
+        mesh.add(sheet);
+      }
       group.add(mesh);
-      return { mesh, m, s: a + (k + 0.5) * TILE_DEPTH, fallAt: t.fallen ? -Infinity : null };
+      return { mesh, m, src: floor, s: a + (k + 0.5) * TILE_DEPTH, fallAt: t.fallen ? -Infinity : null };
     });
     return {
       tick(now, still) {
         h.state.tiles.forEach((t, k) => {
           const tile = tiles[k];
           const { mesh, m } = tile;
+          // The floor's maps arrived (or changed) after the tiles were built.
+          if (tile.src && m.map !== tile.src.map) { const glow = m.emissive.clone(); m.copy(tile.src); m.emissive.copy(glow); }
           if (!t.fallen) {
             if (tile.fallAt !== null) { tile.fallAt = null; mesh.visible = true; } // re-armed after a fall
             const shaking = t.touchedAt !== null;
@@ -515,4 +543,18 @@ function rustTexture() {
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.anisotropy = 4;
   return tex;
+}
+
+// UVs for a tile in the floor's frame (render.js cellUv on the floor box's
+// top face): u = (x + 1.5) / 3, v = (1.5 - z) / 3 in 3 m cells. The floor's
+// texture repeats are whole numbers per cell, so the pattern lines up.
+function floorUv(geo, matrix) {
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const v = new THREE.Vector3();
+  for (let n = 0; n < pos.count; n++) {
+    v.fromBufferAttribute(pos, n).applyMatrix4(matrix);
+    uv.setXY(n, (v.x + CELL / 2) / CELL, (CELL / 2 - v.z) / CELL);
+  }
+  uv.needsUpdate = true;
 }

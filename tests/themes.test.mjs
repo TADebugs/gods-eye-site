@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLevel, buildRoute } from '../src/play/grid.js';
 import { placeHazard } from '../src/play/hazards.js';
-import { THEMES, themeFor, hazardLevelFor, texturePaths } from '../src/play/themes.js';
+import { THEMES, themeFor, hazardLevelFor, texturePaths, trapLevel } from '../src/play/themes.js';
 
 test('themes cycle crypt, flooded, void, foundry, then repeat one cycle up', () => {
   const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => themeFor(n).theme.id);
@@ -14,6 +14,24 @@ test('themes cycle crypt, flooded, void, foundry, then repeat one cycle up', () 
 
 test('hazard level is 1 + cycle, at most 3', () => {
   assert.deepEqual([1, 4, 5, 8, 9, 13, 40].map(hazardLevelFor), [1, 1, 2, 2, 3, 3, 3]);
+});
+
+test("GOD's trap level is at most the cycle's hazard level; missing or junk means that level", () => {
+  // Level 1-4: hazard level 1, whatever the model asks for.
+  assert.equal(trapLevel(3, 1), 1);
+  assert.equal(trapLevel(2, 4), 1);
+  // Level 5-8: at most 2; a lower ask stands.
+  assert.equal(trapLevel(3, 6), 2);
+  assert.equal(trapLevel(1, 6), 1);
+  // Level 9+: up to 3.
+  assert.equal(trapLevel(3, 9), 3);
+  assert.equal(trapLevel(2, 12), 2);
+  // Missing, out of range or not a number: the cycle's level (never below 1).
+  assert.equal(trapLevel(undefined, 6), 2);
+  assert.equal(trapLevel(null, 9), 3);
+  assert.equal(trapLevel('x', 1), 1);
+  assert.equal(trapLevel(0, 9), 1);
+  assert.equal(trapLevel(2.6, 9), 3);
 });
 
 test('trap sets match the Global Constraints exactly', () => {
@@ -39,6 +57,11 @@ test('every theme carries the fields render and post read', () => {
     assert.match(t.accent, /^#[0-9a-f]{6}$/i);
     assert.ok(t.textures.floor && t.textures.wall);
     assert.ok(t.grading && Array.isArray(t.grading.shadows) && Array.isArray(t.grading.highlights));
+  }
+  // A whole number of texture repeats per 3 m cell, or walls jump at every box edge.
+  for (const t of Object.values(THEMES)) for (const surf of [t.textures.floor, t.textures.wall]) {
+    const per = 3 / surf.tile;
+    assert.equal(per, Math.round(per), `${t.id}: tile ${surf.tile} m`);
   }
   assert.equal(THEMES.void.noCeiling, true);
   assert.equal(THEMES.flooded.water, true);
