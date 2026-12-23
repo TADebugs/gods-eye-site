@@ -1,6 +1,9 @@
 import * as THREE from 'three';
-import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, forceWayUp, openExits, spawnCell, toCell } from './grid.js';
-import { createRenderer } from './render.js';
+import { applyBuild, blockAt, canStand, CELL, createLevel, describe, DIRS, findExit, openExits, spawnCell, toCell } from './grid.js';
+import { createRenderer, SLAM_MS } from './render.js';
+import {
+  applyFork, commitIfEntered, hasWayForward, placeWayUpHere, placeWayUpOnFork, planFork, repairFork, scheduleForLevel, sealByGod,
+} from './forks.js';
 import { createEnemies } from './enemies.js';
 import { askGod, CADENCE } from './god.js';
 import { createMotion, queueJump, stepMotion } from './player.js';
@@ -9,6 +12,8 @@ const $ = (id) => document.getElementById(id);
 const reducedQuery = matchMedia('(prefers-reduced-motion: reduce)');
 const PLAYER_SPEED = 4.4;
 const STRIKE_COOLDOWN = 500;
+const HESITATION_MS = 25000; // an open fork God seals himself if the player won't choose
+const UNVEIL_M = 2; // a hidden door shows itself within this distance
 
 let gfx;
 try {
@@ -21,7 +26,7 @@ try {
 const { camera } = gfx;
 
 const player = { x: 0, z: 0, yaw: 0, pitch: 0, hp: 100 };
-const run = { level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, best: Number(localStorage.getItem('godseye-best') || 0) };
+const run = { level: null, number: 1, killsTotal: 0, killsLevel: 0, highest: 1, startedAt: 0, levelStartedAt: 0, spawnedThisLevel: 0, damageTaken: 0, liveLooks: 0, looks: [], mustOpenLooks: 0, forkLog: [], best: Number(localStorage.getItem('godseye-best') || 0) };
 const keys = new Set();
 let playing = false;
 let looking = false;
@@ -32,6 +37,28 @@ let nearExitSince = 0;
 let lastStrike = 0;
 let pending = []; // delayed spawns
 let lastFrame = performance.now();
+
+// levelEpoch: bumped by startLevel. Game timers go through `later`, so a timer
+// set on one level never acts on the next (scheduleForLevel in forks.js).
+const levelEpoch = { value: 0 };
+const later = (fn, ms) => setTimeout(scheduleForLevel(levelEpoch, fn), ms);
+// HUD timers (text lines, toast, flashes) are not level-scoped: each owns one
+// element and is replaced, not stacked. They run off the frame clock instead
+// of setTimeout, so nothing can fire stale or leave a line stuck on screen.
+const uiTimers = new Map(); // key -> { at, fn }
+function uiAfter(key, ms, fn) { uiTimers.set(key, { at: performance.now() + ms, fn }); }
+function tickUi(now) {
+  for (const [key, t] of [...uiTimers]) {
+    if (now < t.at) continue;
+    uiTimers.delete(key);
+    t.fn();
+  }
+}
+
+// Fork state that lives outside the level model. Reset by startLevel.
+let forceFork = false; // Covenant: after a seal left no way forward, the next look must build
+let forkCells = null; // { cells } snapshot of the open fork's road cells, for removing enemies after a seal
+let shownWayUp = null; // the level.wayUp the green pad is drawn for
 
 const enemies = createEnemies(gfx.scene, {
   onDamage(amount) {
@@ -60,7 +87,7 @@ const enemies = createEnemies(gfx.scene, {
   },
   onFreeze(seconds) {
     $('fx-freeze').classList.add('on');
-    setTimeout(() => $('fx-freeze').classList.remove('on'), seconds * 1000);
+    uiAfter('freeze', seconds * 1000, () => $('fx-freeze').classList.remove('on'));
   },
 });
 
@@ -83,9 +110,13 @@ function updateLevelHud() {
 }
 
 function startLevel(number) {
+  levelEpoch.value++;
   gfx.clearWorld();
   enemies.clear();
   pending = [];
+  forceFork = false;
+  forkCells = null;
+  shownWayUp = null;
   run.level = createLevel(number);
   run.number = number;
   run.killsLevel = 0;
@@ -108,7 +139,7 @@ function startLevel(number) {
 }
 
 function startRun() {
-  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], startedAt: performance.now() });
+  Object.assign(run, { killsTotal: 0, highest: 1, damageTaken: 0, liveLooks: 0, looks: [], forkLog: [], startedAt: performance.now() });
   player.hp = 100;
   updateHp();
   setText('intent', '');
@@ -123,7 +154,7 @@ function die() {
   keys.clear();
   run.best = Math.max(run.best, run.highest);
   localStorage.setItem('godseye-best', String(run.best));
-  setTimeout(showRecap, 900);
+  later(showRecap, 900);
   toast('GOD CORRECTED THE ANOMALY', true, 1200);
 }
 
@@ -131,7 +162,7 @@ function ascend() {
   playing = false;
   $('fx-look').classList.add('on');
   toast(`YOU CLIMB TO LEVEL ${run.number + 1}`, false, 1500);
-  setTimeout(() => {
+  later(() => {
     startLevel(run.number + 1);
     $('fx-look').classList.remove('on');
     setText('lucifer', 'Do you think GOD will build the same way twice?', 7000);
@@ -169,6 +200,7 @@ function godState(now) {
     enemies: enemies.list.map((e) => ({ type: e.type, block: blockAt(run.level, ...toCell(e.x, e.z)) })),
     covenant: { kills_needed: KILLS_TO_CLEAR(run.number), level_cleared: levelCleared(), must_open_way_up: mustOpenWayUp(now) },
     looks_this_level: run.looks.filter((l) => l.level === run.number).length,
+    fork_open: Boolean(run.level.openFork),
   }, cell);
 }
 
@@ -187,7 +219,7 @@ async function look(now, reason) {
   $('eye-sub').textContent = reason === 'edge' ? 'you stood at the edge' : 'through your eyes, and his';
   $('fx-look').classList.add('on');
   const views = gfx.capture(player);
-  setTimeout(() => $('fx-look').classList.remove('on'), 350);
+  uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
   $('frame-player').src = views.player;
   $('frame-god').src = views.god;
   $('frames').hidden = false;
@@ -195,11 +227,13 @@ async function look(now, reason) {
   const state = godState(now);
   const mustOpen = state.covenant.must_open_way_up;
   const live = run.liveLooks < CADENCE.liveLooksPerRun;
+  const epoch = levelEpoch.value;
   const plan = await askGod({ views, state, history: history(), live });
   if (plan.source === 'live') run.liveLooks++;
-  if (!playing) { looking = false; return; }
+  // A plan made for another level (the player climbed while GOD thought) is dropped.
+  if (!playing || epoch !== levelEpoch.value) { looking = false; return; }
 
-  const applied = executePlan(plan);
+  const applied = executePlan(plan, now);
   const entry = {
     at: Math.round((performance.now() - run.startedAt) / 1000), level: run.number, views, plan, applied,
     reason, hpAt: player.hp, killsAt: run.killsTotal, damageAt: run.damageTaken,
@@ -207,16 +241,10 @@ async function look(now, reason) {
   run.looks.push(entry);
 
   if (mustOpen && !run.level.wayUp) {
+    // Safety valve: two earned looks without a way up (e.g. the player
+    // lingers at a forced road nothing else can build past) puts it here.
     run.mustOpenLooks++;
-    if (run.mustOpenLooks >= 2) {
-      const forced = forceWayUp(run.level, toCell(player.x, player.z));
-      if (forced.ok) {
-        gfx.setWayUp(run.level.wayUp);
-        updateLevelHud();
-        entry.applied.push({ summary: 'THE COVENANT forced a way up', ok: true });
-        toast('THE COVENANT FORCES GOD’S HAND: A WAY UP', false, 2600);
-      }
-    }
+    if (run.mustOpenLooks >= 2 && wayUpHere()) entry.applied.push({ summary: 'THE COVENANT forced a way up', ok: true });
   }
 
   setText('intent', plan.intent, 6500);
@@ -234,36 +262,233 @@ function outcomeSince(entry) {
   return `player took ${dmg} damage and destroyed ${kills} of your enemies; hp now ${player.hp}`;
 }
 
-function executePlan(plan) {
+// ---------- forks ----------
+// Every build is a fork: two roads (or one forced road) from the player's
+// room. Walking 2 cells into a road commits to it; the other road slams shut
+// and vanishes. forks.js holds the rules; this is the glue to the world.
+
+const ENEMY_TYPES = ['white', 'red', 'fox'];
+const blockById = (id) => run.level.blocks.find((b) => b.id === id);
+const clampCount = (n) => Math.max(1, Math.min(3, Number.isFinite(n) ? Math.round(n) : 1));
+
+// What GOD asked to build, as a fork request. A legacy corridor/room order
+// (the live model may still send one) becomes a single forced road.
+function forkRequest(plan) {
+  if (Array.isArray(plan.fork?.routes) && plan.fork.routes.length) return { fork: plan.fork, single: false };
+  const orders = (plan.build ?? []).filter((o) => o.op === 'corridor' || o.op === 'room');
+  if (!orders.length) return null;
+  const first = orders.find((o) => typeof o.exit === 'string' && o.exit !== 'prev') ?? orders[0];
+  const corridor = orders.find((o) => o.op === 'corridor');
+  const room = orders.find((o) => o.op === 'room');
+  return { fork: { routes: [{ exit: first.exit === 'prev' ? null : first.exit, length: corridor?.length, room_size: room?.size }] }, single: true };
+}
+
+// GOD's per-road extras (waiting, way_up, hazard) for each applied road: by
+// exit id when GOD's exit survived repair, otherwise by position.
+function routeExtras(fork, godFork) {
+  const asked = Array.isArray(godFork?.routes) ? godFork.routes : [];
+  const used = new Set();
+  const out = fork.routes.map((r) => {
+    const k = asked.findIndex((g, n) => !used.has(n) && g?.exit === r.exitId);
+    if (k < 0) return null;
+    used.add(k);
+    return asked[k];
+  });
+  return out.map((x, k) => x ?? (asked[k] && !used.has(k) ? (used.add(k), asked[k]) : null));
+}
+
+// Statues in a road's room, on the far side from its door. They count toward
+// the alive limits; enemies.spawn refuses past each type's maximum.
+function spawnWaiting(route, waiting, now, applied) {
+  const room = blockById(route.roomId);
+  if (!room || !waiting.length) return;
+  const [ei, ej] = room.entry.cell;
+  const cells = room.cells.filter(([i, j]) => i !== ei || j !== ej)
+    .sort((a, b) => Math.abs(b[0] - ei) + Math.abs(b[1] - ej) - Math.abs(a[0] - ei) - Math.abs(a[1] - ej));
+  let n = 0;
+  for (const w of waiting) {
+    if (!ENEMY_TYPES.includes(w?.enemy)) continue;
+    let placed = 0;
+    for (let c = 0; c < clampCount(w.count) && n < 3; c++) {
+      if (!enemies.spawn(w.enemy, cells[n % cells.length], now, { waitIn: route.roomId })) break;
+      n++;
+      placed++;
+      run.spawnedThisLevel++;
+    }
+    applied.push({ summary: placed ? `${placed} ${w.enemy} waiting in ${route.roomId} (road ${route.id})` : `${w.enemy} waiting in road ${route.id}: refused, alive limit`, ok: placed > 0 });
+  }
+}
+
+function onForkBuilt(fork, godFork, earned, now, applied, who) {
+  const level = run.level;
+  for (const r of fork.routes) {
+    gfx.addBlock(level, blockById(r.corridorId), true);
+    gfx.addBlock(level, blockById(r.roomId), true);
+  }
+  gfx.refreshBlock(level, blockById(fork.baseBlock)); // its exits connected (and maybe a wall split)
+  for (const r of fork.routes) if (findExit(level, r.exitId)?.exit.hidden) gfx.setExitDisguise(r.exitId, true, { level });
+  // Snapshot the road cells now: after a seal the blocks are gone from the
+  // level, and enemies.removeInBlocks finds enemies by cell.
+  const cells = new Map();
+  for (const r of fork.routes) for (const id of [r.corridorId, r.roomId]) for (const [i, j] of blockById(id).cells) cells.set(`${i},${j}`, id);
+  forkCells = { cells };
+
+  const extras = routeExtras(fork, godFork);
+  // The way up, once earned, hides behind one road (GOD's pick if he made one).
+  // applyFork has already placed it if it was owed from a sealed road.
+  if (earned && !level.wayUp) {
+    const k = extras.findIndex((x) => x?.way_up);
+    placeWayUpOnFork(level, fork, k >= 0 ? () => (k + 0.5) / fork.routes.length : Math.random);
+  }
+  const up = fork.routes.findIndex((r) => level.wayUp?.block === r.roomId);
+  fork.wayUpRoute = up >= 0 ? fork.routes[up].id : null;
+  fork.hiddenFound = false;
+  fork.routes.forEach((r, k) => { r.hazard = extras[k]?.hazard ?? null; }); // Task 9 draws them
+
+  for (const [k, r] of fork.routes.entries()) {
+    const c = blockById(r.corridorId);
+    const tags = [r.hidden && 'hidden', k === up && 'way up', r.hazard?.type].filter(Boolean);
+    applied.push({ summary: `road ${r.id} from ${r.exitId}: corridor ${c.length} + room ${blockById(r.roomId).size}×${blockById(r.roomId).size}${tags.length ? ` (${tags.join(', ')})` : ''}`, ok: true });
+  }
+  applied.unshift({ summary: `${who} opened fork ${fork.id} (${fork.layout.replace(/_/g, ' ')}) from ${fork.baseBlock}`, ok: true });
+
+  // Waiting enemies never stand in the way-up road: they move to the other road.
+  const waits = fork.routes.map((r, k) => (Array.isArray(extras[k]?.waiting) ? extras[k].waiting.slice() : []));
+  if (up >= 0) {
+    const other = fork.routes.findIndex((_, k) => k !== up);
+    if (other >= 0) waits[other].push(...waits[up]);
+    waits[up] = [];
+  }
+  fork.routes.forEach((r, k) => spawnWaiting(r, waits[k], now, applied));
+  syncWayUp();
+}
+
+// A fork closed: the player walked into a road, or GOD lost patience.
+function settleFork(res, by) {
+  const level = run.level;
+  const reduced = reducedQuery.matches;
+  const { fork, chosen, sealed } = res;
+  const hiddenRoute = fork.routes.find((r) => r.hidden);
+  const hiddenFound = hiddenRoute ? Boolean(fork.hiddenFound) : null;
+  if (sealed) {
+    const sealedRoute = fork.routes.find((r) => r.exitId === sealed.exitId);
+    const unseen = sealedRoute?.hidden && !fork.hiddenFound;
+    // A hidden road nobody found just turns to sealed wall; a seen one slams.
+    gfx.setExitDisguise(sealed.exitId, false, { instant: true });
+    gfx.sealExit(level, sealed.exitId, reduced || unseen);
+    for (const id of sealed.removedIds) gfx.removeBlock(id, reduced || unseen ? 0 : SLAM_MS);
+    if (forkCells) enemies.removeInBlocks(forkCells, sealed.removedIds);
+  }
+  forkCells = null;
+  // The kept road can't stay disguised: if GOD kept one the player never
+  // found (or a teleport carried them past it), show it, or it plays as a wall.
+  const kept = findExit(level, chosen.exitId)?.exit;
+  if (kept?.hidden) {
+    kept.hidden = false;
+    gfx.setExitDisguise(chosen.exitId, false);
+  }
+  if (by === 'god') setText('intent', 'He chose for you.', 6500);
+  run.forkLog.push({
+    forkId: fork.id, layout: fork.layout, chosen: chosen.id, chosen_exit: chosen.exitId, by,
+    hidden_found: hiddenFound, way_up_route: fork.wayUpRoute ?? null, level: run.number,
+  });
+  if (res.wayUpMoved) toast('THE WAY UP WAS DOWN THE OTHER ROAD', true, 2400);
+  syncWayUp();
+  // Covenant: if this seal left no way forward, the next look must build.
+  if (!hasWayForward(level, toCell(player.x, player.z))) forceFork = true;
+  drawMap(true);
+}
+
+// Every frame while playing: hidden doors, commits and hesitation.
+function tickForks(now) {
+  const level = run.level;
+  const fork = level.openFork;
+  if (!fork) return;
+  for (const r of fork.routes) {
+    const exit = findExit(level, r.exitId)?.exit;
+    if (!exit?.hidden) continue;
+    const { di, dj } = DIRS[exit.dir];
+    if (Math.hypot(player.x - (exit.cell[0] + di / 2) * CELL, player.z - (exit.cell[1] + dj / 2) * CELL) >= UNVEIL_M) continue;
+    exit.hidden = false; // once, for good
+    fork.hiddenFound = true;
+    gfx.setExitDisguise(r.exitId, false);
+    drawMap(true);
+  }
+  const cell = toCell(player.x, player.z);
+  const res = commitIfEntered(level, cell)
+    ?? (fork.routes.length > 1 && now - fork.openedAt >= HESITATION_MS ? sealByGod(level, fork, cell) : null);
+  if (res) settleFork(res, res.fork.state === 'committed' ? 'player' : 'god');
+}
+
+// Draw the green pad wherever level.wayUp points (it moves when sealed away).
+function syncWayUp() {
+  if (run.level.wayUp === shownWayUp) return;
+  shownWayUp = run.level.wayUp;
+  gfx.setWayUp(shownWayUp);
+  updateLevelHud();
+  drawMap(true);
+}
+
+// The Covenant's fallback: the way up appears in the player's room.
+function wayUpHere() {
+  if (!placeWayUpHere(run.level, toCell(player.x, player.z))) return false;
+  syncWayUp();
+  toast('THE COVENANT FORCES GOD’S HAND: A WAY UP', false, 2600);
+  return true;
+}
+
+function executePlan(plan, lookAt = performance.now()) {
   const level = run.level;
   const applied = [];
-  let prevBlock = null;
-  let lastNew = null;
-  const earned = mustOpenWayUp(performance.now());
-  for (const order of plan.build ?? []) {
-    // The way up is earned, never given early (kill quota or timeout).
-    const res = order.op === 'way_up' && !earned ? { ok: false, note: 'not earned yet' } : applyBuild(level, order, prevBlock);
-    const what = order.op === 'way_up' ? `way up in ${order.block}` : order.op === 'seal' ? `seal ${order.exit}` : `${order.dead_end ? 'dead-end ' : ''}${order.op} from ${order.exit}${order.length ? ` (${order.length})` : ''}${order.size ? ` (${order.size}×${order.size})` : ''}`;
-    applied.push({ summary: res.ok ? what : `${what}: refused, ${res.note}`, ok: res.ok, note: res.note });
-    if (!res.ok) continue;
-    if (res.block) {
-      gfx.addBlock(level, res.block, true);
-      const from = level.blocks.find((b) => b.id === res.block.entry.from);
-      if (from) gfx.refreshBlock(level, from);
-      prevBlock = res.block;
-      lastNew = res.block;
-    }
-    if (res.sealed) {
-      const owner = level.blocks.find((b) => b.exits.includes(res.sealed));
-      if (owner) gfx.refreshBlock(level, owner);
-    }
-    if (res.wayUp) { gfx.setWayUp(level.wayUp); updateLevelHud(); }
+  const now = performance.now();
+  const cell = toCell(player.x, player.z);
+  // The way up is earned, never given early (kill quota or timeout).
+  const earned = mustOpenWayUp(lookAt) && !level.wayUp;
+  let fork = null;
+
+  // All growth goes through forks, and nothing grows while a fork is open.
+  const request = forkRequest(plan);
+  if (request && level.openFork) applied.push({ summary: `build: refused, fork ${level.openFork.id} is still open`, ok: false, note: 'fork open' });
+  else if (request) {
+    const p = repairFork(level, cell, request.fork);
+    fork = p && applyFork(level, request.single ? { ...p, layout: 'forced', routes: [p.routes[0]] } : p, { now });
+    if (fork) onForkBuilt(fork, request.fork, earned, now, applied, 'GOD');
+    else applied.push({ summary: 'fork: refused, no road fits from here', ok: false, note: 'no space' });
   }
 
-  const now = performance.now();
+  for (const order of plan.build ?? []) {
+    if (order.op === 'way_up') {
+      const res = !earned ? { ok: false, note: 'not earned yet' } : applyBuild(level, order);
+      applied.push({ summary: res.ok ? `way up in ${order.block}` : `way up in ${order.block}: refused, ${res.note}`, ok: res.ok, note: res.note });
+    } else if (order.op === 'seal') {
+      const res = level.openFork ? { ok: false, note: 'a fork is open' } : applyBuild(level, order);
+      if (res.ok && !hasWayForward(level, cell)) {
+        res.sealed.state = 'potential'; // Covenant: never seal the way forward
+        Object.assign(res, { ok: false, note: 'the Covenant forbids sealing the last way forward' });
+      }
+      applied.push({ summary: res.ok ? `seal ${order.exit}` : `seal ${order.exit}: refused, ${res.note}`, ok: res.ok, note: res.note });
+      const owner = res.ok && level.blocks.find((b) => b.exits.includes(res.sealed));
+      if (owner) gfx.refreshBlock(level, owner);
+    }
+  }
+
+  // Covenant: build anyway when a seal left no way forward, or the way up is
+  // earned and GOD placed none. If no fork fits, try again next look.
+  if (!fork && !level.openFork && (forceFork || (earned && !level.wayUp))) {
+    const p = planFork(level, cell);
+    fork = p && applyFork(level, p, { now });
+    if (fork) onForkBuilt(fork, null, earned, now, applied, 'THE COVENANT');
+    else if (forceFork) applied.push({ summary: 'THE COVENANT: no road fits yet; next look tries again', ok: false });
+  }
+  if (fork) forceFork = false;
+  // No fork could be planned: the earned way up appears where the player is.
+  if (earned && !level.wayUp && !level.openFork && wayUpHere()) applied.push({ summary: 'THE COVENANT put the way up in your room', ok: true });
+  syncWayUp();
+
+  const lastNew = fork?.routes[0].roomId ?? null;
   for (const s of plan.spawns ?? []) {
     const here = blockAt(level, ...toCell(player.x, player.z)) ?? 'B1';
-    const block = s.block === 'new' ? lastNew?.id ?? here : level.blocks.some((b) => b.id === s.block) ? s.block : here;
+    const block = s.block === 'new' ? lastNew ?? here : level.blocks.some((b) => b.id === s.block) ? s.block : here;
     pending.push({ type: s.enemy, block, at: now + Math.min(18, Math.max(0, s.delay_seconds)) * 1000 });
     applied.push({ summary: `${s.enemy} in ${block} after ${s.delay_seconds}s`, ok: true });
   }
@@ -285,7 +510,10 @@ function executePlan(plan) {
 }
 
 function tickGod(now) {
-  if (!playing || looking) return;
+  if (!playing) return;
+  // The 3-minute fallback: the way up appears in the player's room.
+  if (!run.level.wayUp && now - run.levelStartedAt > LEVEL_TIMEOUT_MS) wayUpHere();
+  if (looking) return;
   const due = now >= nextLookAt;
   const edge = nearExit && now - nearExitSince >= CADENCE.edgeLingerMs && now - lastLookAt >= CADENCE.minGapMs;
   if (due || edge) look(now, edge && !due ? 'edge' : 'rhythm');
@@ -337,6 +565,8 @@ function updatePlayer(dt, now) {
   if (close?.id !== nearExit?.id) nearExitSince = now;
   nearExit = close;
 
+  tickForks(now);
+
   if (run.level.wayUp) {
     const wx = run.level.wayUp.i * CELL;
     const wz = run.level.wayUp.j * CELL;
@@ -351,32 +581,29 @@ function strike() {
   const hit = enemies.strike(camera);
   const cross = document.querySelector('.crosshair');
   cross.classList.add('hit');
-  setTimeout(() => cross.classList.remove('hit'), 120);
+  uiAfter('crosshair', 120, () => cross.classList.remove('hit'));
   if (hit) drawMap(false);
 }
 
 // ---------- HUD ----------
-const timers = {};
 function setText(id, text, ms) {
   const el = $(id);
-  clearTimeout(timers[id]);
+  uiTimers.delete(`text:${id}`);
   if (!text) { el.classList.remove('on'); return; }
   el.textContent = text;
   el.classList.add('on');
-  if (ms) timers[id] = setTimeout(() => el.classList.remove('on'), ms);
+  if (ms) uiAfter(`text:${id}`, ms, () => el.classList.remove('on'));
 }
-let toastTimer;
 function toast(text, warn, ms) {
   const el = $('toast');
   el.textContent = text;
   el.classList.toggle('warn', Boolean(warn));
   el.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), ms);
+  uiAfter('toast', ms, () => (el.hidden = true));
 }
 function flash(el) {
   el.classList.add('on');
-  setTimeout(() => el.classList.remove('on'), 140);
+  uiAfter(`flash:${el.id}`, 140, () => el.classList.remove('on'));
 }
 function updateHp() {
   $('hp-bar').style.width = `${player.hp}%`;
@@ -390,9 +617,19 @@ function svgEl(tag, attrs) {
   return el;
 }
 
-function bounds(level) {
+// Blocks of a hidden road the player hasn't found: the map keeps them dark.
+function unfoundBlocks(level) {
+  const ids = new Set();
+  for (const r of level.openFork?.routes ?? []) {
+    if (findExit(level, r.exitId)?.exit.hidden) { ids.add(r.corridorId); ids.add(r.roomId); }
+  }
+  return ids;
+}
+
+function bounds(level, skip = new Set()) {
   let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
   for (const b of level.blocks) {
+    if (skip.has(b.id)) continue;
     x0 = Math.min(x0, b.i0); x1 = Math.max(x1, b.i0 + b.w);
     z0 = Math.min(z0, b.j0); z1 = Math.max(z1, b.j0 + b.h);
   }
@@ -402,20 +639,22 @@ function bounds(level) {
 
 function drawLevelInto(svg, level, now, withLive) {
   svg.replaceChildren();
-  const [vx, vz, size] = bounds(level);
+  const skip = withLive ? unfoundBlocks(level) : new Set(); // the recap shows everything
+  const [vx, vz, size] = bounds(level, skip);
   svg.setAttribute('viewBox', `${vx} ${vz} ${size} ${size}`);
   for (const b of level.blocks) {
+    if (skip.has(b.id)) continue;
     const fresh = now - b.bornAt < 2500;
     svg.append(svgEl('rect', { x: b.i0 - 0.5, y: b.j0 - 0.5, width: b.w, height: b.h, class: `m-block ${b.kind}${fresh ? ' new' : ''}` }));
     for (const e of b.exits) {
       const { di, dj } = DIRS[e.dir];
       const ex = e.cell[0] + di * 0.5;
       const ez = e.cell[1] + dj * 0.5;
-      if (e.state === 'potential') svg.append(svgEl('circle', { cx: ex, cy: ez, r: 0.22, class: 'm-exit' }));
+      if (e.state === 'potential' && !e.hidden) svg.append(svgEl('circle', { cx: ex, cy: ez, r: 0.22, class: 'm-exit' }));
       if (e.state === 'sealed') svg.append(svgEl('line', { x1: ex - (dj ? 0.45 : 0), y1: ez - (di ? 0.45 : 0), x2: ex + (dj ? 0.45 : 0), y2: ez + (di ? 0.45 : 0), class: 'm-sealed' }));
     }
   }
-  if (level.wayUp) svg.append(svgEl('rect', { x: level.wayUp.i - 0.35, y: level.wayUp.j - 0.35, width: 0.7, height: 0.7, class: 'm-up' }));
+  if (level.wayUp && !skip.has(level.wayUp.block)) svg.append(svgEl('rect', { x: level.wayUp.i - 0.35, y: level.wayUp.j - 0.35, width: 0.7, height: 0.7, class: 'm-up' }));
   if (withLive) {
     const enemyLayer = svgEl('g', { id: 'm-enemies' });
     svg.append(enemyLayer);
@@ -438,7 +677,9 @@ function updateMap(now) {
   if (p) p.setAttribute('transform', `translate(${player.x / CELL} ${player.z / CELL}) rotate(${(-player.yaw * 180) / Math.PI})`);
   const layer = svg.querySelector('#m-enemies');
   if (layer) {
-    layer.replaceChildren(...enemies.list.map((e) => svgEl('circle', { cx: e.x / CELL, cy: e.z / CELL, r: 0.28, class: e.type === 'fox' ? 'm-fox' : 'm-enemy' })));
+    const skip = unfoundBlocks(run.level);
+    const shown = skip.size ? enemies.list.filter((e) => !skip.has(blockAt(run.level, ...toCell(e.x, e.z)))) : enemies.list;
+    layer.replaceChildren(...shown.map((e) => svgEl('circle', { cx: e.x / CELL, cy: e.z / CELL, r: 0.28, class: e.type === 'fox' ? 'm-fox' : 'm-enemy' })));
   }
 }
 
@@ -551,6 +792,7 @@ function frame(now) {
   const dt = Math.min((now - lastFrame) / 1000, 0.05);
   lastFrame = now;
   if (document.hidden) return;
+  tickUi(now);
   const reduced = reducedQuery.matches;
   if (playing) {
     updatePlayer(dt, now);
@@ -568,4 +810,25 @@ requestAnimationFrame(frame);
 $('begin').disabled = false;
 
 // Debug hook for automated checks.
-window.__godseye = { run, player, motion, enemies, look: () => look(performance.now(), 'debug') };
+window.__godseye = {
+  run, player, motion, enemies,
+  get level() { return run.level; },
+  get fork() { return run.level.openFork; },
+  look: () => look(performance.now(), 'debug'),
+  lookNow: () => (looking ? false : (look(performance.now(), 'debug'), true)),
+  // Stand at the centre of a cell.
+  goto(i, j) { player.x = i * CELL; player.z = j * CELL; },
+  // The cell `depth` cells into a road of the open fork (2 commits to it).
+  roadCell(routeId, depth = 2) {
+    const r = run.level.openFork?.routes.find((x) => x.id === routeId);
+    const c = r && blockById(r.corridorId);
+    if (!c) return null;
+    const { di, dj } = DIRS[c.dir];
+    return [c.entry.cell[0] + di * (depth - 1), c.entry.cell[1] + dj * (depth - 1)];
+  },
+  // Make the open fork 25 s old so GOD seals one road on the next frame.
+  hurryHesitation() { if (run.level.openFork) run.level.openFork.openedAt -= HESITATION_MS; },
+  // Meet the kill quota with no enemies left, so the next look must place the way up.
+  earnWayUp() { run.killsLevel = KILLS_TO_CLEAR(run.number); enemies.clear(); pending = []; updateLevelHud(); },
+  epoch: levelEpoch,
+};

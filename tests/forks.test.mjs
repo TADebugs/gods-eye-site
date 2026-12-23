@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createLevel, findExit, openExits, pathDistances, blockAt, splitWall, routeRects, rectFree, DIRS } from '../src/play/grid.js';
 import {
   pickLayout, planFork, repairFork, applyFork, routeAt, commitIfEntered, sealByGod,
-  hasWayForward, placeWayUpOnFork, relocateWayUp, placeWayUpHere,
+  hasWayForward, placeWayUpOnFork, relocateWayUp, placeWayUpHere, scheduleForLevel,
 } from '../src/play/forks.js';
 
 // Small seeded PRNG so every run is the same.
@@ -410,4 +410,21 @@ test('a road that would end in a dead-end room is never planned or applied', () 
   assert.equal(applyFork(level, deadEnd), null);
   assert.equal(applyFork(level, { layout: 'forced', routes: [deadEnd.routes[0]] }), null);
   assert.equal(level.cells.size, cells);
+});
+
+test('scheduleForLevel: a callback scheduled on one level is a no-op after the level changes', () => {
+  const epoch = { value: 1 };
+  const calls = [];
+  const kept = scheduleForLevel(epoch, (x) => { calls.push(x); return 'ran'; });
+  assert.equal(kept('a'), 'ran');
+  assert.deepEqual(calls, ['a']);
+  const stale = scheduleForLevel(epoch, (x) => calls.push(x));
+  epoch.value++; // startLevel
+  assert.equal(stale('b'), undefined);
+  assert.equal(kept('c'), undefined);
+  assert.deepEqual(calls, ['a']);
+  // Scheduled on the new level, it runs.
+  const fresh = scheduleForLevel(epoch, (x) => calls.push(x));
+  fresh('d');
+  assert.deepEqual(calls, ['a', 'd']);
 });

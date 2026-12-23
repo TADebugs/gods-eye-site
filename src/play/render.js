@@ -6,6 +6,9 @@ import { CELL, DIRS, isOpen } from './grid.js';
 
 const WALL_H = 5.4;
 const RISE_MS = 1300;
+export const SLAM_MS = 400; // a sealed road's door slams down
+const DUST_MS = 900;
+const UNVEIL_MS = 500; // a hidden door's false wall sinks away
 const CAPTURE_W = 512;
 const CAPTURE_H = 288;
 
@@ -74,6 +77,10 @@ export function createRenderer(canvas) {
   scene.add(avatar);
 
   let wayUpMesh = null;
+  const slams = []; // { slab, level, blockId, exitId, born }
+  const dusts = []; // { points, vel, born }
+  const disguises = new Map(); // exit id -> { group, sinkFrom }
+  const slamming = new Set(); // exit ids whose wall the slab stands in for
 
   function wallAt(group, i, j, dir, kind) {
     const { x, z } = { x: i * CELL, z: j * CELL };
@@ -121,6 +128,7 @@ export function createRenderer(canvas) {
         const inside = nb[0] >= block.i0 && nb[0] < block.i0 + block.w && nb[1] >= block.j0 && nb[1] < block.j0 + block.h;
         if (inside || isOpen(level, [i, j], nb)) continue;
         const exit = exitAt.get(`${i},${j},${dir}`);
+        if (exit && slamming.has(exit.id)) continue;
         wallAt(group, i, j, dir, exit ? exit.state : 'wall');
       }
     }
@@ -156,9 +164,104 @@ export function createRenderer(canvas) {
     blockMeshes.set(block.id, { group, born: old.born });
   }
 
+  function dropBlock(id) {
+    const entry = blockMeshes.get(id);
+    if (!entry) return;
+    world.remove(entry.group);
+    disposeGroup(entry.group);
+    blockMeshes.delete(id);
+    for (let k = torchSpots.length - 1; k >= 0; k--) if (torchSpots[k].block === id) torchSpots.splice(k, 1);
+  }
+
+  // Take a block's meshes and torches out of the world, now or after `delayMs`
+  // (a sealed road stays visible until its door has slammed shut).
+  function removeBlock(id, delayMs = 0) {
+    const entry = blockMeshes.get(id);
+    if (!entry) return;
+    if (delayMs > 0) entry.removeAt = performance.now() + delayMs;
+    else dropBlock(id);
+  }
+
+  // A road is sealed: a slab of wall slams down into its doorway with a burst
+  // of dust, then the room is redrawn with the sealed wall in place.
+  // Under reduced motion the wall is simply there.
+  function sealExit(level, exitId, reduced = false) {
+    const block = level.blocks.find((b) => b.exits.some((e) => e.id === exitId));
+    if (!block) return;
+    const exit = block.exits.find((e) => e.id === exitId);
+    if (reduced) { refreshBlock(level, block); return; }
+    slamming.add(exitId);
+    refreshBlock(level, block);
+    const g = new THREE.Group();
+    wallAt(g, exit.cell[0], exit.cell[1], exit.dir, 'sealed');
+    g.position.y = WALL_H;
+    world.add(g);
+    slams.push({ slab: g, level, blockId: block.id, exitId, born: performance.now(), dir: exit.dir, cell: exit.cell });
+  }
+
+  function dust(x, z, alongX) {
+    const n = 70;
+    const pos = new Float32Array(n * 3);
+    const vel = [];
+    for (let k = 0; k < n; k++) {
+      const along = (Math.random() - 0.5) * CELL;
+      pos.set([x + (alongX ? along : 0), 0.1 + Math.random() * 0.3, z + (alongX ? 0 : along)], k * 3);
+      const out = (Math.random() - 0.5) * 5;
+      vel.push([alongX ? (Math.random() - 0.5) * 1.5 : out, 0.6 + Math.random() * 1.8, alongX ? out : (Math.random() - 0.5) * 1.5]);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const points = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x9a8f7c, size: 0.16, transparent: true, opacity: 0.85, depthWrite: false }));
+    world.add(points);
+    dusts.push({ points, vel, born: performance.now(), last: performance.now() });
+  }
+
+  function endSlam(s) {
+    world.remove(s.slab);
+    disposeGroup(s.slab);
+    slamming.delete(s.exitId);
+    const block = s.level.blocks.find((b) => b.id === s.blockId);
+    if (block) refreshBlock(s.level, block);
+  }
+
+  // A hidden road's entrance: a plain wall stands in the open doorway (it has
+  // no collision; the game un-disguises it before the player can reach it).
+  // Un-disguising sinks the false wall into the floor, once (instant: gone now).
+  function setExitDisguise(exitId, disguised, { level = null, instant = false } = {}) {
+    const have = disguises.get(exitId);
+    if (!disguised) {
+      if (have && instant) dropDisguise(exitId);
+      else if (have && have.sinkFrom === null) have.sinkFrom = performance.now();
+      return;
+    }
+    if (have || !level) return;
+    const found = level.blocks.flatMap((b) => b.exits).find((e) => e.id === exitId);
+    if (!found) return;
+    const group = new THREE.Group();
+    wallAt(group, found.cell[0], found.cell[1], found.dir, 'wall');
+    world.add(group);
+    disguises.set(exitId, { group, sinkFrom: null });
+  }
+
+  function dropDisguise(exitId) {
+    const d = disguises.get(exitId);
+    if (!d) return;
+    world.remove(d.group);
+    disposeGroup(d.group);
+    disguises.delete(exitId);
+  }
+
   // The goal: a glowing green pad on the floor. Step on it to climb.
   function setWayUp(wayUp) {
-    if (wayUpMesh) { scene.remove(wayUpMesh); wayUpMesh = null; }
+    if (wayUpMesh) {
+      // The pad now moves (a sealed road takes it away), so free the old one.
+      scene.remove(wayUpMesh);
+      wayUpMesh.traverse((o) => {
+        o.geometry?.dispose();
+        if (o.material && o.material !== mat.step && o.material !== mat.beam) o.material.dispose();
+      });
+      wayUpMesh = null;
+    }
     if (!wayUp) return;
     const g = new THREE.Group();
     const pad = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.06, 2.2), mat.step);
@@ -183,6 +286,12 @@ export function createRenderer(canvas) {
     for (const { group } of blockMeshes.values()) { world.remove(group); disposeGroup(group); }
     blockMeshes.clear();
     torchSpots.length = 0;
+    for (const s of slams) { world.remove(s.slab); disposeGroup(s.slab); }
+    slams.length = 0;
+    slamming.clear();
+    for (const d of dusts) { world.remove(d.points); d.points.geometry.dispose(); d.points.material.dispose(); }
+    dusts.length = 0;
+    for (const id of [...disguises.keys()]) dropDisguise(id);
     setWayUp(null);
   }
 
@@ -194,6 +303,41 @@ export function createRenderer(canvas) {
 
   let lastPool = 0;
   function update(now, player, reduced) {
+    for (const [id, entry] of [...blockMeshes]) if (entry.removeAt !== undefined && now >= entry.removeAt) dropBlock(id);
+    for (const s of [...slams]) {
+      const t = Math.min(1, (now - s.born) / SLAM_MS);
+      s.slab.position.y = WALL_H * (1 - t * t); // falls, accelerating
+      if (t >= 1) {
+        slams.splice(slams.indexOf(s), 1);
+        const { di, dj } = DIRS[s.dir];
+        if (!reduced) dust(s.cell[0] * CELL + di * CELL / 2, s.cell[1] * CELL + dj * CELL / 2, dj !== 0);
+        endSlam(s);
+      }
+    }
+    for (const d of [...dusts]) {
+      const t = (now - d.born) / DUST_MS;
+      const dt = Math.min(0.05, (now - d.last) / 1000);
+      d.last = now;
+      const pos = d.points.geometry.attributes.position;
+      d.vel.forEach((v, k) => {
+        v[1] -= 3 * dt;
+        pos.setXYZ(k, pos.getX(k) + v[0] * dt, Math.max(0.02, pos.getY(k) + v[1] * dt), pos.getZ(k) + v[2] * dt);
+      });
+      pos.needsUpdate = true;
+      d.points.material.opacity = 0.85 * Math.max(0, 1 - t);
+      if (t >= 1) {
+        world.remove(d.points);
+        d.points.geometry.dispose();
+        d.points.material.dispose();
+        dusts.splice(dusts.indexOf(d), 1);
+      }
+    }
+    for (const [id, d] of [...disguises]) {
+      if (d.sinkFrom === null) continue;
+      const t = reduced ? 1 : Math.min(1, (now - d.sinkFrom) / UNVEIL_MS);
+      d.group.position.y = -WALL_H * t * t;
+      if (t >= 1) dropDisguise(id);
+    }
     for (const entry of blockMeshes.values()) {
       if (entry.group.position.y < 0) {
         const t = reduced ? 1 : Math.min(1, (now - entry.born) / RISE_MS);
@@ -273,7 +417,7 @@ export function createRenderer(canvas) {
     renderer.setSize(innerWidth, innerHeight);
   }
 
-  return { renderer, scene, camera, addBlock, refreshBlock, setWayUp, clearWorld, setMood, update, capture, resize };
+  return { renderer, scene, camera, addBlock, refreshBlock, removeBlock, sealExit, setExitDisguise, setWayUp, clearWorld, setMood, update, capture, resize };
 }
 
 function disposeGroup(group) {

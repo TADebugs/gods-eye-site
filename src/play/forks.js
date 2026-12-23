@@ -315,3 +315,13 @@ export function placeWayUpHere(level, playerCell) {
   const room = baseRooms(level, playerCell, pathDistances(level, playerCell))[0];
   return room ? putWayUp(level, room) : null;
 }
+
+// ---- timers across levels ------------------------------------------------
+
+// Wrap a callback so it only acts on the level it was scheduled on.
+// epochRef = { value }; startLevel bumps value, and any wrapper made before
+// that becomes a no-op (a timer from level 1 can't seal a fork on level 2).
+export function scheduleForLevel(epochRef, fn) {
+  const epoch = epochRef.value;
+  return (...args) => (epochRef.value === epoch ? fn(...args) : undefined);
+}
