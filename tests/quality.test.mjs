@@ -84,7 +84,7 @@ test('stepQuality: too few samples keeps the level and asks again', () => {
 });
 
 // ---- the rolling monitor (Task 22): resolution first, then post, never up mid-level ----
-import { DPR_LADDER, DPR_FLOOR, DPR_CAP, MONITOR, capDpr, stepResolution, createMonitor, monitorFrame, monitorLevelChange, monitorReset } from '../src/play/quality.js';
+import { DPR_LADDER, DPR_FLOOR, DPR_CAP, MONITOR, MIN_TARGET_MS, capDpr, stepResolution, createMonitor, monitorFrame, monitorLevelChange, monitorReset } from '../src/play/quality.js';
 
 test('stepResolution: walks the ladder 1.4 -> 1.2 -> 1.0 -> 0.85 and never below the floor', () => {
   assert.deepEqual(DPR_LADDER, [1.4, 1.2, 1.0, 0.85]);
@@ -218,12 +218,65 @@ test('monitor: on time (refresh x 0.8 or slower) is not fast enough to step up',
   assert.equal(monitorLevelChange(m), null);
 });
 
-test('monitor: without a measured frame cost it never steps up (vsync hides the headroom)', () => {
+test('monitor: a 120 Hz display running a steady 60 fps never steps down', () => {
+  const m = createMonitor({ quality: 'medium', deviceDpr: 2 });
+  let t = drive(m, 1000 / 120, 3.2)[1]; // the display's own pace, seen once (an idle moment)
+  assert.equal(m.refresh, MIN_TARGET_MS); // the target never asks for more than 60 fps
+  // Steady 60, with vsync jitter: alternate 8.3 / 16.7 / 25 ms frames around a 16.7 median.
+  const acts = [];
+  const pattern = [1000 / 60, 1000 / 60, 1000 / 120, 1000 / 60, 1000 / 40, 1000 / 60];
+  for (let k = 0; t < 120000; k++) {
+    const dt = pattern[k % pattern.length];
+    t += dt;
+    const a = monitorFrame(m, t, dt, null);
+    if (a) acts.push(a);
+  }
+  assert.deepEqual(acts, []);
+  assert.equal(m.quality, 'medium');
+  assert.equal(m.dpr, 1.0);
+});
+
+test('monitor: without a measured cost, one trial step up per level change, reverted at once if slow', () => {
   const m = createMonitor({ quality: 'medium', deviceDpr: 2 });
   let t = learned(m);
-  [, t] = drive(m, 40, 6.2, t);
-  [, t] = drive(m, 1000 / 60, 3.2, t, null);
+  [, t] = drive(m, 40, 6.2, t, null);
+  assert.equal(m.dpr, 0.85);
+  [, t] = drive(m, 1000 / 60, 3.2, t, null); // on time, cost unknown
+  assert.deepEqual(monitorLevelChange(m), { kind: 'dpr', dpr: 1.0 }); // the trial
+  assert.equal(monitorLevelChange(m), null); // one per level change
+  let acts;
+  [acts, t] = drive(m, 40, 3.2, t, null); // the very next window is slow: straight back, no second slow window needed
+  assert.deepEqual(acts, [{ kind: 'dpr', dpr: 0.85 }]);
+  assert.equal(m.dpr, 0.85);
+  // The next level change sits the trial out (cooldown 1), the one after may try again.
+  [, t] = drive(m, 1000 / 60, 3.7, t, null);
   assert.equal(monitorLevelChange(m), null);
+  [, t] = drive(m, 1000 / 60, 3.2, t, null);
+  assert.deepEqual(monitorLevelChange(m), { kind: 'dpr', dpr: 1.0 });
+  [acts, t] = drive(m, 40, 3.2, t, null); // fails again: now two level changes off
+  assert.deepEqual(acts, [{ kind: 'dpr', dpr: 0.85 }]);
+  for (let k = 0; k < 2; k++) {
+    [, t] = drive(m, 1000 / 60, 3.7, t, null);
+    assert.equal(monitorLevelChange(m), null);
+  }
+  [, t] = drive(m, 1000 / 60, 3.2, t, null);
+  assert.deepEqual(monitorLevelChange(m), { kind: 'dpr', dpr: 1.0 });
+  [acts, t] = drive(m, 1000 / 60, 3.2, t, null); // holds: the trial passes and stays
+  assert.deepEqual(acts, []);
+  assert.equal(m.dpr, 1.0);
+  assert.equal(m.fails, 0);
+});
+
+test('monitor: a failed trial of the post level goes back to the lower level', () => {
+  const m = createMonitor({ quality: 'medium', deviceDpr: 2 });
+  let t = learned(m);
+  [, t] = drive(m, 60, 13, t, null);
+  assert.equal(m.quality, 'low');
+  [, t] = drive(m, 1000 / 60, 3.2, t, null);
+  assert.deepEqual(monitorLevelChange(m), { kind: 'quality', quality: 'medium', dpr: 0.85 });
+  const [acts] = drive(m, 50, 3.2, t, null);
+  assert.deepEqual(acts, [{ kind: 'quality', quality: 'low', dpr: 0.85 }]);
+  assert.equal(m.quality, 'low');
 });
 
 test('monitor: a reset (pause, resume, a switch) drops the window and ignores the settle time', () => {
