@@ -22,7 +22,7 @@
 //                 placed, and only fired, when the way up is not behind it and
 //                 a way forward remains.
 
-import { CELL, DIRS, pathDistances, toWorld } from './grid.js';
+import { CELL, DIRS, layoutChanged, pathDistances, toWorld } from './grid.js';
 import { hasWayForward } from './forks.js';
 import { hazardLevelFor } from './themes.js';
 
@@ -369,6 +369,7 @@ export function applySeal(level, exitId) {
     if (!exit) continue;
     const { di, dj } = DIRS[exit.dir];
     level.open.delete(edgeKey(exit.cell, [exit.cell[0] + di, exit.cell[1] + dj]));
+    layoutChanged(level);
     const corridorId = exit.to;
     exit.state = 'sealed';
     exit.to = null;

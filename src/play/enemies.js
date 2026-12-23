@@ -536,8 +536,10 @@ export function createEnemies(scene, hooks) {
   function flowTo(level, player, now) {
     const [i, j] = toCell(player.x, player.z);
     const f = flow;
-    if (!f || f.level !== level || f.i !== i || f.j !== j || f.open !== level.open.size || f.cells !== level.cells.size || now - f.at > 1000) {
-      flow = { level, i, j, open: level.open.size, cells: level.cells.size, at: now, field: flowField(level, [i, j]) };
+    // Rebuilt when the player changes cell or the layout changes (level.edits,
+    // grid.js layoutChanged), and at least once a second as a backstop.
+    if (!f || f.level !== level || f.i !== i || f.j !== j || f.edits !== level.edits || now - f.at > 1000) {
+      flow = { level, i, j, edits: level.edits, at: now, field: flowField(level, [i, j]) };
     }
     return flow.field;
   }

@@ -29,6 +29,7 @@ export function createLevel(number) {
     blocks: [],
     cells: new Map(), // "i,j" -> block id
     open: new Set(), // open edges between cells
+    edits: 0, // bumped by layoutChanged on every change to cells or open (caches key on it)
     wayUp: null, // { block, i, j }
     wayUpOwed: false, // the way up was sealed away; the next fork must carry it
     forks: [], // every fork opened on this level (see forks.js)
@@ -55,7 +56,12 @@ export function sideMiddle(block, dir) {
   return [i0, j0 + Math.floor(h / 2)];
 }
 
+// Every change to level.cells or level.open calls this, so anything cached
+// from the layout (the angels' flow field) knows to rebuild.
+export function layoutChanged(level) { level.edits = (level.edits ?? 0) + 1; }
+
 function claim(level, block) {
+  layoutChanged(level);
   for (let i = block.i0; i < block.i0 + block.w; i++) {
     for (let j = block.j0; j < block.j0 + block.h; j++) {
       block.cells.push([i, j]);
@@ -132,6 +138,7 @@ function connect(level, from, exit, newBlock, n) {
   exit.state = 'connected';
   exit.to = newBlock.id;
   level.open.add(edgeKey(exit.cell, n));
+  layoutChanged(level);
   newBlock.entry = { from: from.id, cell: n, dir: DIRS[exit.dir].opposite };
 }
 
@@ -198,6 +205,7 @@ export function buildRoute(level, exitId, corridorLength, roomSize) {
 // them, and put any exit that led into them back to 'potential'.
 export function removeBlocks(level, ids) {
   const gone = new Set(ids);
+  layoutChanged(level);
   for (const block of level.blocks) {
     if (!gone.has(block.id)) continue;
     for (const [i, j] of block.cells) {

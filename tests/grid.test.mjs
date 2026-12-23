@@ -1,7 +1,8 @@
 // Pathing (grid.js): the enemies' flow field must walk exactly like nextStep.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLevel, applyBuild, buildRoute, splitWall, nextStep, flowField, flowStep, pathDistances } from '../src/play/grid.js';
+import { createLevel, applyBuild, buildRoute, splitWall, nextStep, flowField, flowStep, pathDistances, removeBlocks } from '../src/play/grid.js';
+import { applySeal } from '../src/play/booby.js';
 
 function fixtures() {
   const one = createLevel(1);
@@ -42,4 +43,22 @@ test('flowStep: unreachable is null, already there is the cell itself', () => {
   const field = flowField(line, [0, 0]);
   assert.equal(flowStep(line, field, [99, 99]), null);
   assert.deepEqual(flowStep(line, field, [0, 0]), [0, 0]);
+});
+
+test('every layout change bumps level.edits, so an equal-size swap still reads as changed', () => {
+  const level = createLevel(1);
+  const e0 = level.edits;
+  const c = applyBuild(level, { op: 'corridor', exit: 'B1.E', length: 4 }, null);
+  const e1 = level.edits;
+  assert.ok(e1 > e0);
+  const sizes = [level.open.size, level.cells.size];
+  removeBlocks(level, [c.block.id]);
+  const e2 = level.edits;
+  assert.ok(e2 > e1);
+  applyBuild(level, { op: 'corridor', exit: 'B1.N', length: 4 }, null); // same size, other side
+  assert.deepEqual([level.open.size, level.cells.size], sizes); // the old cache key couldn't tell
+  assert.ok(level.edits > e2);
+  const e3 = level.edits;
+  applySeal(level, 'B1.N');
+  assert.ok(level.edits > e3);
 });
