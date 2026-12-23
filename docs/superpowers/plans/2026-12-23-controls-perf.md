@@ -141,3 +141,11 @@
   - (b) When a revealing angel is removed (strike, `removeInBlocks` seal, clear), lift the hold it set on `freezeUntil`, and don't consume the run's first-reveal flag.
   - (c) The Enter/Space key handlers skip when `e.target.closest('button, a, input, select, textarea')`, so a focused button still works.
 - **Task 22** also fixes: angel clones from `cloneModel` keep `frustumCulled = false`, so they are drawn behind walls. Give them a bounding sphere sized to the wings plus halo and turn culling back on (the skinned fox can keep culling off). Only robe, hood and wings cast shadows; hands, head, eyes and halo don't.
+
+## Carried from the Task 21 review (binding for Task 22)
+
+- (a) `compileAsync` can throw inside three's polling loop for a disposed material and never resolve. Filter disposed and unattached materials before compiling, and give `setQuality` and `rewarm` a timeout fallback so a quality choice is never silently dropped.
+- (b) The models warm-up (`warm`) runs every state in one task. Split it into idle slices like `rewarm`.
+- (c) `askGod`: build the timeout signal inside the try. If `AbortSignal.timeout` is missing, fall back to an AbortController with setTimeout. A rejection must never leave `looking` stuck.
+- (d) Toggle the `post-on` class when the quality actually switches, not when it's requested. `QUALITY_SETTLE_MS` counts from the switch.
+- (e) Strip `ok` and `reason` (like `views`) from the recap's raw-plan JSON. A failed capture shows no broken-image box.
