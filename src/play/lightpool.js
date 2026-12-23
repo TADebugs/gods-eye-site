@@ -33,3 +33,51 @@ export function assignAccents(requests, slots, camPos, prev = null) {
   for (const r of rest) out[out.indexOf(null)] = r;
   return out;
 }
+
+// ---- the torch pool ----
+// The quality's share of the torch lights (render.js TORCHES) goes to the
+// nearest torch spots. A candle cluster or brazier (minor) counts as half again
+// as far (torches light more), and only within MINOR_REACH; a spot behind the
+// player as BEHIND times as far; a spot a light already holds as TORCH_HOLD
+// times as far. HOLD x BEHIND stays well under 1, so turning around never
+// swaps two near-equal lights back and forth.
+// Spots are matched by torchKey (block + position), not identity: a rebuilt
+// block (a seal, a trapdoor, a wall split) makes new spot objects for the same
+// torches, and those keep their lights.
+export const TORCH_HOLD = 0.65;
+const BEHIND = 1.3;
+const MINOR_WEIGHT = 1.5;
+const MINOR_REACH = 12;
+export const torchKey = (t) => `${t.block}|${t.x.toFixed(2)}|${(t.y ?? 3).toFixed(2)}|${t.z.toFixed(2)}`;
+
+// spots: [{ block, x, z, y?, minor? }]; player: { x, z, yaw }; prevKeys: the
+// key each light holds (or is moving to), by light index. Returns `count`
+// entries (a spot or null), stable: a spot still chosen stays on its light.
+export function assignTorches(spots, count, player, prevKeys = []) {
+  const fx = -Math.sin(player.yaw ?? 0);
+  const fz = -Math.cos(player.yaw ?? 0);
+  const held = new Set(prevKeys.slice(0, count).filter(Boolean));
+  const ranked = [];
+  const seen = new Set();
+  (spots ?? []).forEach((t, i) => {
+    const dx = t.x - player.x;
+    const dz = t.z - player.z;
+    const d = Math.hypot(dx, dz);
+    if (t.minor && d >= MINOR_REACH) return;
+    const key = torchKey(t);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const r = d * (t.minor ? MINOR_WEIGHT : 1) * (dx * fx + dz * fz < 0 ? BEHIND : 1) * (held.has(key) ? TORCH_HOLD : 1);
+    ranked.push({ t, key, r, i });
+  });
+  ranked.sort((a, b) => a.r - b.r || a.i - b.i);
+  const out = Array(count).fill(null);
+  const rest = [];
+  for (const { t, key } of ranked.slice(0, count)) {
+    const k = prevKeys.indexOf(key);
+    if (k >= 0 && k < count && out[k] === null) out[k] = t;
+    else rest.push(t);
+  }
+  for (const t of rest) out[out.indexOf(null)] = t;
+  return out;
+}

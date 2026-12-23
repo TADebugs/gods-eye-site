@@ -72,28 +72,30 @@ const GradeShader = {
     uniform vec3 uShadows, uHighlights, uTint;
     varying vec2 vUv;
     float hash(vec2 p) { p = fract(p * vec2(443.897, 441.423)); p += dot(p, p.yx + 19.19); return fract((p.x + p.y) * p.x); }
+    // One look at the scene, with the damage smear (s > 0): red and blue
+    // pulled apart from the centre, d being the offset from it.
+    vec3 tap(vec2 uv, vec2 d, float s) {
+      if (s <= 0.0001) return texture2D(tDiffuse, uv).rgb;
+      return vec3(texture2D(tDiffuse, uv + d * s * 2.0).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - d * s * 2.0).b);
+    }
     void main() {
       vec2 d = vUv - 0.5;
       float s = uPulse * uSmear * 0.018;
       vec3 c;
       if (uBlur > 0.05) {
         // Blurred vision after a hit: 12 taps on a Vogel disc, turned per pixel
-        // (the grain hides the noise): about a Gaussian of sigma uBlur, like CSS blur().
+        // (the grain hides the noise): about a Gaussian of sigma uBlur, like
+        // CSS blur(). Each tap carries the smear too, so a hit gets both.
         float turn = hash(vUv * uRes) * 6.2832;
         c = vec3(0.0);
         for (int k = 0; k < 12; k++) {
           float a = float(k) * 2.39996 + turn;
           float r = sqrt((float(k) + 0.5) / 12.0) * uBlur * 2.0;
-          c += texture2D(tDiffuse, vUv + vec2(cos(a), sin(a)) * r / uRes).rgb;
+          c += tap(vUv + vec2(cos(a), sin(a)) * r / uRes, d, s);
         }
         c /= 12.0;
-      } else if (s > 0.0001) {
-        // A short chromatic smear: red and blue pulled apart from the centre.
-        c.r = texture2D(tDiffuse, vUv + d * s * 2.0).r;
-        c.g = texture2D(tDiffuse, vUv).g;
-        c.b = texture2D(tDiffuse, vUv - d * s * 2.0).b;
       } else {
-        c = texture2D(tDiffuse, vUv).rgb;
+        c = tap(vUv, d, s);
       }
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c += uShadows * pow(1.0 - clamp(l, 0.0, 1.0), 3.0) + uHighlights * smoothstep(0.25, 1.0, l);
@@ -128,6 +130,19 @@ export function createPost(renderer, scene, camera, { reduced = () => false } = 
     const target = new THREE.WebGLRenderTarget(size.x * pr, size.y * pr, { type: THREE.HalfFloatType, samples: 2 });
     const composer = new EffectComposer(renderer, target);
     const render = new RenderPass(scene, camera);
+    // three encodes the clear colour for whatever target is bound when it is
+    // set, and RenderPass clears before its own draw re-sets it: set while the
+    // canvas was bound, the colour arrives sRGB-encoded in this linear HDR
+    // target (a fog colour of 0.004 clears to 0.06), so anything past the far
+    // plane showed as a pale slab at the end of a long corridor. Re-set it
+    // with the target bound first.
+    const drawScene = render.render.bind(render);
+    const clearColor = new THREE.Color();
+    render.render = (r, writeBuffer, readBuffer, ...rest) => {
+      r.setRenderTarget(readBuffer);
+      r.setClearColor(r.getClearColor(clearColor), r.getClearAlpha());
+      drawScene(r, writeBuffer, readBuffer, ...rest);
+    };
     const gtao = new GTAOPass(scene, camera, size.x, size.y);
     gtao.blendIntensity = 1;
     // Its normal/depth pass draws every visible mesh solid. Points and lines

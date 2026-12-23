@@ -3,7 +3,7 @@
 // breaker (god.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { assignAccents, ACCENT_SLOTS } from '../src/play/lightpool.js';
+import { assignAccents, ACCENT_SLOTS, assignTorches, torchKey } from '../src/play/lightpool.js';
 import { askGod, nextLiveAllowed, BREAKER_START, liveOutcome, GOD_TIMEOUT_MS } from '../src/play/god.js';
 
 const req = (id, x, z, priority = 1, extra = {}) => ({ id, x, y: 2, z, color: 0xffffff, intensity: 2, distance: 4, priority, ...extra });
@@ -119,4 +119,51 @@ test('liveOutcome: 503, 5xx, timeout, offline and 429 feed the breaker; the look
   assert.equal(liveOutcome({ ok: false, reason: 'look_limit' }), 'ignored');
   assert.equal(liveOutcome({ ok: false, reason: 'http_400' }), 'ignored');
   assert.equal(liveOutcome({ ok: false, reason: 'backoff' }), 'skipped');
+});
+
+// ---- the torch pool ----
+const spot = (block, x, z, extra = {}) => ({ block, x, z, ...extra });
+const keys = (out) => out.map((t) => (t ? torchKey(t) : null));
+
+test('assignTorches: exactly `count` entries, nearest first, null when short', () => {
+  const p = { x: 0, z: 0, yaw: 0 };
+  const out = assignTorches([spot('B1', 0, -9), spot('B1', 0, -3), spot('B1', 0, -6)], 2, p);
+  assert.equal(out.length, 2);
+  assert.deepEqual(out.map((t) => t.z), [-3, -6]);
+  assert.deepEqual(assignTorches([spot('B1', 0, -3)], 3, p).map((t) => t && t.z), [-3, null, null]);
+});
+
+test('assignTorches: a rebuilt block (new spot objects, same torches) keeps every light on its torch', () => {
+  const p = { x: 0, z: 0, yaw: 0 };
+  const first = [spot('B1', -3.7, -2.3), spot('B1', 3.7, 2.3), spot('B2', 0, -9), spot('B1', -3.9, -3.9, { minor: true, y: 1.4 })];
+  const a = assignTorches(first, 4, p);
+  const rebuilt = first.map((t) => ({ ...t })).reverse(); // refreshBlock pushes fresh objects, in any order
+  const b = assignTorches(rebuilt, 4, p, keys(a));
+  assert.deepEqual(keys(b), keys(a));
+  assert.ok(b.every((t) => rebuilt.includes(t))); // the new objects (their colour and strength) are used
+});
+
+test('assignTorches: turning around never swaps two near-equal torches', () => {
+  const ahead = spot('B1', 0, -5);
+  const behind = spot('B1', 0, 5.4);
+  let held = keys(assignTorches([ahead, behind], 1, { x: 0, z: 0, yaw: 0 })); // facing -z
+  assert.deepEqual(held, [torchKey(ahead)]);
+  for (const yaw of [Math.PI, 0, Math.PI, Math.PI / 2, -Math.PI / 2]) {
+    held = keys(assignTorches([ahead, behind], 1, { x: 0, z: 0, yaw }, held));
+    assert.deepEqual(held, [torchKey(ahead)], `yaw ${yaw}`);
+  }
+  // A much nearer torch still wins.
+  const near = spot('B1', 0, 2);
+  assert.deepEqual(keys(assignTorches([ahead, behind, near], 1, { x: 0, z: 0, yaw: 0 }, held)), [torchKey(near)]);
+});
+
+test('assignTorches: a brazier counts as further than a torch, and only within 12 m', () => {
+  const p = { x: 0, z: 0, yaw: 0 };
+  const torch = spot('B1', 0, -6);
+  const brazier = spot('B1', 0, -5, { minor: true, y: 0.5 });
+  assert.deepEqual(keys(assignTorches([brazier, torch], 1, p)), [torchKey(torch)]);
+  assert.deepEqual(keys(assignTorches([spot('B1', 0, -13, { minor: true })], 1, p)), [null]);
+  // In view beats behind: a brazier just ahead outranks a torch a little nearer at the player's back.
+  const close = spot('B1', 0, -3.5, { minor: true, y: 0.5 });
+  assert.deepEqual(keys(assignTorches([spot('B1', 0, 4.4), close], 1, p)), [torchKey(close)]);
 });

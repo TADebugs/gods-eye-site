@@ -10,7 +10,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createPost, DEFAULT_GRADING } from './post.js';
 import { texturePaths, roomProps, propModels } from './themes.js';
 import { emberGeometry, emberMaterial, emberPoints, setLavaDetail, setLavaGlow } from './lava-art.js';
-import { ACCENT_SLOTS, assignAccents } from './lightpool.js';
+import { ACCENT_SLOTS, assignAccents, assignTorches, torchKey } from './lightpool.js';
 
 export const WALL_H = 5.4;
 const RISE_MS = 1300;
@@ -29,7 +29,7 @@ const SHAFT_TILT = new THREE.Euler(0.07, 0, 0.15); // every shaft leans the same
 // Point lights the torch pool shades with, per quality. Fixed within a level
 // of quality (three.js keys programs on the count), so it only changes on a
 // quality change, which compiles first (setQuality).
-export const TORCHES = { high: 4, medium: 3, low: 2 };
+export const TORCHES = { high: 4, medium: 4, low: 2 }; // Medium keeps 4: a foundry room needs its brazier lit too (about 9 ms GPU on Medium leaves room)
 const COMPILE_TIMEOUT_MS = 4000; // a warm-up step never holds a quality change longer than this
 const FAR_FOG = 2.2; // the far plane sits where the fog is 99% opaque: 2.2 / density
 const MAX_FAR = 80;
@@ -947,7 +947,12 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
     theme = t;
     scene.fog.color.setHex(t.fog.color);
     scene.fog.density = t.fog.density * mood.fog;
-    renderer.setClearColor(t.sky ?? t.fog.color);
+    // The player's view clears to the fog colour: past the far plane (which
+    // sits where the fog is 99% opaque) the empty screen then matches the
+    // fogged walls just in front of it, so a long corridor never shows a notch
+    // where it is clipped. GOD's capture, which looks down past the walls,
+    // clears to the theme's sky instead (snap).
+    renderer.setClearColor(t.fog.color);
     renderer.toneMappingExposure = t.exposure ?? 1.6;
     hemi.color.setHex(t.hemi.sky);
     hemi.groundColor.setHex(t.hemi.ground);
@@ -1030,6 +1035,21 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
   }
 
   let lastPool = 0;
+  function placeTorchLight(light, spot) {
+    light.position.set(spot.x, spot.y ?? 3, spot.z);
+    light.color.setHex(spot.color ?? theme?.torch ?? TORCH_COLOR);
+    light.userData.base = spot.base ?? theme?.torchBase ?? 18;
+    light.userData.fierce = spot.flicker ?? 0;
+  }
+  // A pool light takes a new torch (or none) and eases in from dark.
+  function moveTorchLight(light, spot, key, now) {
+    const u = light.userData;
+    u.next = undefined;
+    u.key = key;
+    u.since = now;
+    if (spot) placeTorchLight(light, spot);
+    else u.base = 0;
+  }
   function update(now, player, reduced) {
     for (const [id, entry] of blockMeshes) if (entry.removeAt !== undefined && now >= entry.removeAt) dropBlock(id); // deleting the current entry is safe in a Map walk
     for (const s of [...slams]) {
@@ -1096,41 +1116,41 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
     if (rippleTex && !reduced) rippleTex.offset.set((now * 0.000021) % 1, (now * 0.000034) % 1);
     if (now - lastPool > 250) {
       lastPool = now;
-      // The nearest lights take the pool (Medium has 3, so each counts). A
-      // candle cluster or brazier counts as half again as far as it is
-      // (torches light more), and only within 12 m; one behind the player as
-      // a third further (the brazier in view beats the one at their back);
-      // a light already held as a sixth nearer, so a small turn or step
-      // doesn't swap two near-equals back and forth. A newly placed light
-      // eases in (POOL_FADE_MS).
-      const fx = -Math.sin(player.yaw);
-      const fz = -Math.cos(player.yaw);
-      const held = new Set(pool.map((l) => l.userData.spot));
-      const dist = (a) => Math.hypot(a.x - player.x, a.z - player.z);
-      const rank = (a) => dist(a) * (a.minor ? 1.5 : 1) * ((a.x - player.x) * fx + (a.z - player.z) * fz < 0 ? 1.3 : 1) * (held.has(a) ? 0.85 : 1);
-      const ranks = new Map(torchSpots.filter((t) => !t.minor || dist(t) < 12).map((t) => [t, rank(t)]));
-      const chosen = new Set([...ranks.keys()].sort((a, b) => ranks.get(a) - ranks.get(b)).slice(0, torchCount)); // the quality's share
-      // A light keeps its torch while it stays chosen; the rest move to the newcomers.
-      const free = [...chosen].filter((t) => !pool.some((l, k) => k < torchCount && l.userData.spot === t));
+      // The quality's share of the pool goes to the nearest torches
+      // (assignTorches, lightpool.js: braziers, spots behind the player and
+      // held spots weighted; spots matched by block and position, so a rebuilt
+      // block keeps its lights). A light that changes torch fades out where
+      // it is, then moves and fades in (POOL_FADE_MS each way); one that keeps
+      // its torch just takes its current colour and strength.
+      const want = assignTorches(torchSpots, torchCount, player, pool.map((l) => l.userData.next !== undefined ? l.userData.nextKey : l.userData.key));
       pool.forEach((light, k) => {
-        const keep = k < torchCount && chosen.has(light.userData.spot);
-        const spot = keep ? light.userData.spot : (k < torchCount ? free.shift() ?? null : null);
-        if (spot !== light.userData.spot) light.userData.since = now;
-        light.userData.spot = spot;
-        if (!spot) { light.userData.base = 0; return; }
-        light.position.set(spot.x, spot.y ?? 3, spot.z);
-        light.color.setHex(spot.color ?? theme?.torch ?? TORCH_COLOR);
-        light.userData.base = spot.base ?? theme?.torchBase ?? 18;
-        light.userData.fierce = spot.flicker ?? 0;
+        const spot = k < torchCount ? want[k] : null;
+        const key = spot ? torchKey(spot) : null;
+        const u = light.userData;
+        if (key === u.key) {
+          u.next = undefined; // staying (a move under way is called off)
+          if (spot) placeTorchLight(light, spot);
+          return;
+        }
+        if (u.next !== undefined && key === u.nextKey) { u.next = spot; return; } // already on its way there
+        if (!u.base) { moveTorchLight(light, spot, key, now); return; } // dark already: move at once
+        u.next = spot;
+        u.nextKey = key;
+        u.outAt = now;
       });
     }
     const flicker = reduced ? 0 : Math.sin(now * 0.004) * 1.4;
     pool.forEach((light, k) => {
+      let out = 0; // how far a fade-out has gone
+      if (light.userData.next !== undefined) {
+        out = Math.min(1, (now - light.userData.outAt) / POOL_FADE_MS);
+        if (out >= 1) { moveTorchLight(light, light.userData.next, light.userData.nextKey, now); out = 0; }
+      }
       const base = light.userData.base ?? 0;
       if (!base) { light.intensity = 0; return; }
       // Lava light breathes and gutters on top of the torches' slow sway.
       const fierce = reduced ? 0 : light.userData.fierce * (0.5 * Math.sin(now * 0.0113 + k) + 0.3 * Math.sin(now * 0.0271 + k * 3) + 0.2 * Math.sin(now * 0.0047));
-      const fade = Math.min(1, (now - (light.userData.since ?? 0)) / POOL_FADE_MS);
+      const fade = Math.min(1, (now - (light.userData.since ?? 0)) / POOL_FADE_MS) * (1 - out);
       light.intensity = Math.max(0, base * mood.torches + flicker * Math.sin(k + now * 0.007) + fierce) * fade;
     });
     playerLight.position.set(player.x, 2.2, player.z);
@@ -1225,10 +1245,12 @@ export function createRenderer(canvas, { reduced = () => false, antialias = fals
     const prev = renderer.getRenderTarget();
     try {
       renderer.setRenderTarget(target);
+      renderer.setClearColor(theme?.sky ?? scene.fog.color);
       renderer.render(scene, cam);
       return renderer.readRenderTargetPixelsAsync(target, 0, 0, CAPTURE_W, CAPTURE_H, new Uint8Array(CAPTURE_W * CAPTURE_H * 4));
     } finally {
       renderer.setRenderTarget(prev);
+      renderer.setClearColor(scene.fog.color);
       scene.fog.density = density;
       setGlow(glowWas);
       accentLights.forEach((light, k) => (light.intensity = lit[k]));
