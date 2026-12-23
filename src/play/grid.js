@@ -30,6 +30,9 @@ export function createLevel(number) {
     cells: new Map(), // "i,j" -> block id
     open: new Set(), // open edges between cells
     wayUp: null, // { block, i, j }
+    wayUpOwed: false, // the way up was sealed away; the next fork must carry it
+    forks: [], // every fork opened on this level (see forks.js)
+    openFork: null, // the one uncommitted fork, if any
     nextId: 1,
   };
   // The first room: 3x3 cells centred on the origin, with a potential exit on every side.
@@ -44,7 +47,7 @@ function makeExits(block, sides) {
   }
 }
 
-function sideMiddle(block, dir) {
+export function sideMiddle(block, dir) {
   const { i0, j0, w, h } = block;
   if (dir === 'N') return [i0 + Math.floor(w / 2), j0];
   if (dir === 'S') return [i0 + Math.floor(w / 2), j0 + h - 1];
@@ -88,7 +91,7 @@ function addCorridor(level, start, dir, length, deadEnd) {
 
 const isFree = (level, i, j) => Math.abs(i) <= LIMIT && Math.abs(j) <= LIMIT && !level.cells.has(key(i, j));
 
-function rectFree(level, i0, j0, w, h) {
+export function rectFree(level, i0, j0, w, h) {
   for (let i = i0; i < i0 + w; i++) for (let j = j0; j < j0 + h; j++) if (!isFree(level, i, j)) return false;
   return true;
 }
@@ -135,25 +138,27 @@ function connect(level, from, exit, newBlock, n) {
 // Split a room wall's middle exit into two potential exits, one cell either side
 // of the middle. L and R are as seen from inside the room facing that wall.
 const SPLIT = { N: [[-1, 0], [1, 0]], S: [[1, 0], [-1, 0]], E: [[0, -1], [0, 1]], W: [[0, 1], [0, -1]] };
-export function splitWall(level, blockId, dir) {
+// The two exits splitWall would make, without changing the level.
+export function splitPreview(level, blockId, dir) {
   const block = level.blocks.find((b) => b.id === blockId);
   if (!block || !SPLIT[dir] || (dir === 'N' || dir === 'S' ? block.w : block.h) < 3) return null;
-  const at = block.exits.findIndex((e) => e.id === `${block.id}.${dir}`);
-  if (at < 0 || block.exits[at].state !== 'potential') return null;
-  const mid = block.exits[at].cell;
-  const pair = [['L', SPLIT[dir][0]], ['R', SPLIT[dir][1]]].map(([side, [di, dj]]) => ({
-    id: `${block.id}.${dir}.${side}`, dir, cell: [mid[0] + di, mid[1] + dj], state: 'potential', to: null, hidden: false, forkRoute: null,
+  const mid = block.exits.find((e) => e.id === `${block.id}.${dir}`);
+  if (!mid || mid.state !== 'potential') return null;
+  return [['L', SPLIT[dir][0]], ['R', SPLIT[dir][1]]].map(([side, [di, dj]]) => ({
+    id: `${block.id}.${dir}.${side}`, dir, cell: [mid.cell[0] + di, mid.cell[1] + dj], state: 'potential', to: null, hidden: false, forkRoute: null,
   }));
-  block.exits.splice(at, 1, ...pair);
+}
+export function splitWall(level, blockId, dir) {
+  const pair = splitPreview(level, blockId, dir);
+  if (!pair) return null;
+  const block = level.blocks.find((b) => b.id === blockId);
+  block.exits.splice(block.exits.findIndex((e) => e.id === `${block.id}.${dir}`), 1, ...pair);
   return pair;
 }
 
-// Build a corridor and then a room from a potential exit, all or nothing: every
-// cell is checked free before anything is claimed.
-export function buildRoute(level, exitId, corridorLength, roomSize) {
-  const found = findExit(level, exitId);
-  if (!found || found.exit.state !== 'potential') return { ok: false, note: `no open exit ${exitId}` };
-  const { block: from, exit } = found;
+// The rectangles a route from an exit would claim: its corridor, then its room.
+// exit needs { id, dir, cell }; lengths are clamped as buildRoute clamps them.
+export function routeRects(exit, corridorLength, roomSize) {
   const length = clampInt(corridorLength, 2, 5, 3);
   const size = clampInt(roomSize, 3, 5, 4);
   const { di, dj } = DIRS[exit.dir];
@@ -161,8 +166,7 @@ export function buildRoute(level, exitId, corridorLength, roomSize) {
   const end = [n[0] + di * (length - 1), n[1] + dj * (length - 1)];
   const rn = [end[0] + di, end[1] + dj];
   const horizontal = di !== 0;
-  const c0 = [Math.min(n[0], end[0]), Math.min(n[1], end[1])];
-  if (!rectFree(level, c0[0], c0[1], horizontal ? length : 1, horizontal ? 1 : length)) return { ok: false, note: `no room for a corridor at ${exitId}` };
+  const corridor = { i0: Math.min(n[0], end[0]), j0: Math.min(n[1], end[1]), w: horizontal ? length : 1, h: horizontal ? 1 : length };
   let [i0, j0] = roomRect(rn, exit.dir, size);
   const side = /\.([LR])$/.exec(exit.id)?.[1];
   if (side) {
@@ -171,10 +175,21 @@ export function buildRoute(level, exitId, corridorLength, roomSize) {
     if (horizontal) j0 = sj < 0 ? rn[1] - size + 1 : rn[1];
     else i0 = si < 0 ? rn[0] - size + 1 : rn[0];
   }
-  if (!rectFree(level, i0, j0, size, size)) return { ok: false, note: `no room for a room at the end of ${exitId}` };
+  return { length, size, n, rn, corridor, room: { i0, j0, w: size, h: size } };
+}
+
+// Build a corridor and then a room from a potential exit, all or nothing: every
+// cell is checked free before anything is claimed.
+export function buildRoute(level, exitId, corridorLength, roomSize) {
+  const found = findExit(level, exitId);
+  if (!found || found.exit.state !== 'potential') return { ok: false, note: `no open exit ${exitId}` };
+  const { block: from, exit } = found;
+  const { length, size, n, rn, corridor: c, room: r } = routeRects(exit, corridorLength, roomSize);
+  if (!rectFree(level, c.i0, c.j0, c.w, c.h)) return { ok: false, note: `no room for a corridor at ${exitId}` };
+  if (!rectFree(level, r.i0, r.j0, size, size)) return { ok: false, note: `no room for a room at the end of ${exitId}` };
   const corridor = addCorridor(level, n, exit.dir, length, false);
   connect(level, from, exit, corridor, n);
-  const room = addRoom(level, i0, j0, size, DIRS[exit.dir].opposite);
+  const room = addRoom(level, r.i0, r.j0, size, DIRS[exit.dir].opposite);
   connect(level, corridor, corridor.exits[0], room, rn);
   return { ok: true, corridor, room, note: null };
 }
