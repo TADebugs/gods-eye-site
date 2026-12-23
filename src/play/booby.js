@@ -83,8 +83,9 @@ const around = (c, fn) => { for (let di = -1; di <= 1; di++) for (let dj = -1; d
 // Every cell no booby trap may use: doors (any exit, any state, and each
 // block's entry), corridor ends, room corners (props stand there), the way up
 // and the cells round it, visible hazards, the spawn cell, and other booby
-// traps with the cells round them.
-function forbidden(level) {
+// traps with the cells round them, and each cell to avoid (where the player
+// stands) with the cells round it.
+function forbidden(level, avoid = []) {
   const no = new Set();
   const add = (c) => no.add(ck(c));
   for (const b of level.blocks) {
@@ -97,6 +98,7 @@ function forbidden(level) {
   for (const h of level.hazards ?? []) for (const c of h.cells) add(c);
   add(SPAWN);
   for (const t of level.boobies ?? []) around(t.cell, add);
+  for (const c of avoid) if (Array.isArray(c)) around(c, add);
   return no;
 }
 
@@ -124,8 +126,10 @@ function sealKeepsWay(level, corridor, cell) {
   }
 }
 
-function candidates(level, type, blocks) {
-  const no = forbidden(level);
+function candidates(level, type, blocks, avoid) {
+  const no = forbidden(level, avoid);
+  // A spring throws you a cell's worth back: never from beside a hazard.
+  if (type === 'spring') for (const h of level.hazards ?? []) for (const c of h.cells) around(c, (n) => no.add(ck(n)));
   const out = [];
   for (const b of blocks) {
     if (b.kind === 'corridor') {
@@ -159,17 +163,18 @@ function candidates(level, type, blocks) {
   return out;
 }
 
-// want: { type, where, ignoreCap } where `where` is a block id, a list of block
-// ids, or omitted (anywhere). main.js turns GOD's road id ('A'/'B') or 'room'
+// want: { type, where, ignoreCap, avoid } where `where` is a block id, a list
+// of block ids, or omitted (anywhere); avoid: cells kept clear with the cells
+// round them (main.js passes the player's cell, so nothing lands underfoot). main.js turns GOD's road id ('A'/'B') or 'room'
 // into block ids. Returns the Booby (also pushed to level.boobies) or null.
 // Booby = { id, type, cell: [i,j], blockId, dir, exitId?, state: { fired, armedAt, ... } }
-export function placeBooby(level, { type, where, ignoreCap = false } = {}, rng = Math.random, theme = null) {
+export function placeBooby(level, { type, where, ignoreCap = false, avoid = [] } = {}, rng = Math.random, theme = null) {
   if (!BOOBY_TYPES.includes(type)) return null;
   level.boobies ??= [];
   if (!ignoreCap && level.boobies.length >= boobyCountFor(level.number)) return null;
   const ids = where === undefined || where === null ? null : new Set(Array.isArray(where) ? where : [where]);
   const blocks = level.blocks.filter((b) => !ids || ids.has(b.id));
-  const options = candidates(level, type, blocks);
+  const options = candidates(level, type, blocks, avoid);
   if (!options.length) return null;
   const total = options.reduce((n, o) => n + o.weight, 0);
   let r = rng() * total;
@@ -345,8 +350,11 @@ function stepCeiling(b, s) {
   const ok = corridor && sealKeepsWay(s.level, corridor, b.cell);
   s.level.wayUp = saved;
   if (!ok) { b.state.dud = true; return; } // the Covenant: it never falls
+  // Seal the doorway that leads in now (the one just checked), not the id saved at placement.
+  const exitId = entranceOf(s.level, corridor).exit.id;
+  b.exitId = exitId;
   fire(b, s);
-  s.out.seal = { exitId: b.exitId };
+  s.out.seal = { exitId };
 }
 
 const STEP = { trapdoor: stepTrapdoor, darts: stepDarts, spring: stepSpring, decoy_up: stepDecoy, ceiling_drop: stepCeiling };

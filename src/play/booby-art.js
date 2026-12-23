@@ -57,7 +57,7 @@ export function createBoobyArt(scene, {
     coil: coilGeometry(0.3, 6),
     recessSpring: flat(new THREE.PlaneGeometry(1.8, 1.8)),
     crack: flat(new THREE.PlaneGeometry(2.4, 2.4)),
-    rubble: [new THREE.DodecahedronGeometry(0.13), new THREE.DodecahedronGeometry(0.2), new THREE.IcosahedronGeometry(0.16)],
+    rubble: rubbleGeometries(), // unit-sized broken stones and slab shards
   };
 
   // A thin dark square outline on the floor (a hatch's or plate's seam): half
@@ -376,8 +376,8 @@ export function createBoobyArt(scene, {
     if (!noCeiling()) {
       const { wall } = surfaces();
       for (let k = 0; k < 9; k++) {
-        const m = new THREE.Mesh(geo.rubble[k % geo.rubble.length], wall ?? mat.rubble);
-        m.scale.setScalar(0.22 + Math.random() * 0.2);
+        const m = new THREE.Mesh(geo.rubble.rocks[k % geo.rubble.rocks.length], wall ?? mat.rubble);
+        m.scale.setScalar(0.025 + Math.random() * 0.035);
         const r = Math.random() * 0.55;
         const a = Math.random() * Math.PI * 2;
         m.position.set(door.x + di * 0.9 + Math.cos(a) * r, 0.02, door.z + dj * 0.9 + Math.sin(a) * r);
@@ -390,17 +390,25 @@ export function createBoobyArt(scene, {
     const chunks = [];
     const built = () => {
       const { wall } = surfaces();
-      for (let k = 0; k < 14; k++) {
-        const m = new THREE.Mesh(geo.rubble[k % geo.rubble.length], wall ?? mat.rubble);
-        const along = 0.15 + Math.random() * 1.4;
-        const lat = (Math.random() - 0.5) * (CELL - 0.8);
+      // A few big stones, more middling ones, a scatter of grit and two or
+      // three flat shards of the ceiling's face: piled thickest by the door.
+      const sizes = [0.27, 0.24, 0.21, ...Array(7).fill(0).map(() => 0.11 + Math.random() * 0.07), ...Array(8).fill(0).map(() => 0.04 + Math.random() * 0.05)];
+      const { rocks, slabs } = geo.rubble;
+      const pieces = [...sizes.map((size) => ({ size, slab: false })), ...[0.42, 0.36, 0.3].map((size) => ({ size, slab: true }))];
+      for (const [k, p] of pieces.entries()) {
+        const m = new THREE.Mesh(p.slab ? slabs[k % slabs.length] : rocks[k % rocks.length], wall ?? mat.rubble);
+        m.scale.set(p.size * (0.8 + Math.random() * 0.4), p.size * (0.7 + Math.random() * 0.5), p.size * (0.8 + Math.random() * 0.4));
+        const along = 0.1 + Math.random() ** 1.6 * 1.6;
+        const lat = (Math.random() - 0.5) * (CELL - 0.7);
         const x = door.x + di * along + dj * lat;
         const z = door.z + dj * along + di * lat;
         m.position.set(x, wallH - 0.3, z);
-        m.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-        m.castShadow = true;
+        const tilt = p.slab ? 0.35 : 3;
+        m.rotation.set((Math.random() - 0.5) * tilt, Math.random() * 6.3, (Math.random() - 0.5) * tilt);
+        m.castShadow = p.size > 0.1;
         group.add(m);
-        chunks.push({ m, delay: Math.random() * 260, rest: 0.08 + Math.random() * 0.06, spin: (Math.random() - 0.5) * 8 });
+        const rest = p.slab ? p.size * 0.12 : p.size * 0.45;
+        chunks.push({ m, delay: Math.random() * 300, rest, spin: p.slab ? 0 : (Math.random() - 0.5) * 8 });
       }
     };
     return {
@@ -467,10 +475,48 @@ export function createBoobyArt(scene, {
     }
   }
 
-  // What GOD's-eye capture leaves out: the tells of traps that haven't fired.
-  const hiddenObjects = () => [...entries.values()].filter((e) => !e.b.state.fired).flatMap((e) => e.hideable);
+  // What GOD's-eye capture leaves out: the tells of traps that haven't fired,
+  // and every trap (the decoy too) in a road the player hasn't found.
+  const hiddenObjects = (unfound = null) => [...entries.values()].flatMap((e) => {
+    if (unfound?.has(e.b.blockId)) return [e.group];
+    return e.b.state.fired ? [] : e.hideable;
+  });
 
   return { add, remove, update, clear, hiddenObjects, get count() { return entries.size; } };
+}
+
+// Rough stones: low-poly solids of unit size with every corner pushed in or
+// out (shared corners move together, so no cracks), flat-shaded; and thin
+// slab shards with chipped edges.
+function rubbleGeometries() {
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const rough = (g, amount, squash = [1, 1, 1]) => {
+    const pos = g.attributes.position;
+    const moved = new Map();
+    for (let n = 0; n < pos.count; n++) {
+      const k = `${pos.getX(n).toFixed(3)},${pos.getY(n).toFixed(3)},${pos.getZ(n).toFixed(3)}`;
+      if (!moved.has(k)) moved.set(k, [1 + (rnd() - 0.5) * amount, 1 + (rnd() - 0.5) * amount, 1 + (rnd() - 0.5) * amount]);
+      const [a, b, c] = moved.get(k);
+      pos.setXYZ(n, pos.getX(n) * a * squash[0], pos.getY(n) * b * squash[1], pos.getZ(n) * c * squash[2]);
+    }
+    const out = g.index ? g.toNonIndexed() : g;
+    out.computeVertexNormals();
+    return out;
+  };
+  const rocks = [
+    rough(new THREE.DodecahedronGeometry(1, 0), 0.55, [1, 0.7, 0.9]),
+    rough(new THREE.IcosahedronGeometry(1, 0), 0.6, [1.1, 0.6, 0.8]),
+    rough(new THREE.OctahedronGeometry(1, 1), 0.5, [0.9, 0.65, 1.2]),
+    rough(new THREE.DodecahedronGeometry(1, 0), 0.7, [1.3, 0.55, 0.8]),
+    rough(new THREE.IcosahedronGeometry(1, 1), 0.45, [0.8, 0.75, 1]),
+    rough(new THREE.TetrahedronGeometry(1, 1), 0.5, [1, 0.6, 1]),
+  ];
+  const slabs = [
+    rough(new THREE.BoxGeometry(1.6, 0.22, 1.1, 2, 1, 2), 0.35),
+    rough(new THREE.BoxGeometry(1.2, 0.2, 1.5, 2, 1, 2), 0.4),
+  ];
+  return { rocks, slabs };
 }
 
 // A square shaft open at the top (y = 0) going down `depth`, seen from inside:

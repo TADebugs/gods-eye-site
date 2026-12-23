@@ -166,6 +166,7 @@ function startLevel(number) {
   falling = null;
   fling = null;
   shakeUntil = 0;
+  uiTimers.delete('fall-dark');
   $('fx-look').classList.remove('on');
   enemies.clear();
   pending = [];
@@ -302,7 +303,7 @@ async function look(now, reason) {
   const unfound = unfoundBlocks(run.level);
   const views = gfx.capture(player, {
     blocks: unfound,
-    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound), ...boobyArt.hiddenObjects()],
+    objects: [...enemies.list.filter((e) => unfound.has(blockAt(run.level, ...toCell(e.x, e.z)))).map((e) => e.mesh), ...hazardArt.objectsIn(unfound), ...boobyArt.hiddenObjects(unfound)],
   });
   uiAfter('look-fx', 350, () => $('fx-look').classList.remove('on'));
   $('frame-player').src = views.player;
@@ -626,7 +627,7 @@ function executePlan(plan, lookAt = performance.now()) {
     else if (forceFork) applied.push({ summary: 'THE COVENANT: no road fits yet; next look tries again', ok: false });
   }
   if (fork) forceFork = false;
-  if (plan.booby) placePlanBooby(plan.booby, request && fork ? fork : null, applied);
+  if (plan.booby) placePlanBooby(plan.booby, request && fork ? fork : null, request?.fork ?? null, applied);
   // No fork could be planned: the earned way up appears where the player is.
   if (earned && !level.wayUp && !level.openFork && wayUpHere()) applied.push({ summary: 'THE COVENANT put the way up in your room', ok: true });
   syncWayUp();
@@ -823,12 +824,18 @@ function tickHazards(dt, now) {
 // in the player's room ('room', from level 3; never the start room before
 // that), or a block id. An unknown or unfitting kind is repaired to another
 // that fits; the level's budget (boobyCountFor) is never exceeded.
-function placePlanBooby(want, fork, applied) {
+function placePlanBooby(want, fork, godFork, applied) {
   const level = run.level;
   if (!want || typeof want !== 'object') return;
   if (level.boobies.length >= boobyCountFor(run.number)) { applied.push({ summary: 'booby trap: refused, this level has its share', ok: false }); return; }
   let where = null;
-  const route = fork?.routes.find((r) => r.id === want.where);
+  // GOD's 'A'/'B' name his roads; repair may reorder them, so match by exit like the hazards do.
+  let route = null;
+  if (fork && (want.where === 'A' || want.where === 'B')) {
+    const asked = Array.isArray(godFork?.routes) ? godFork.routes.find((g) => g?.id === want.where) : null;
+    const k = asked ? routeExtras(fork, godFork).indexOf(asked) : -1;
+    route = k >= 0 ? fork.routes[k] : fork.routes.find((r) => r.id === want.where) ?? null;
+  }
   if (route) where = [route.corridorId, route.roomId];
   else if (want.where === 'room') {
     const here = blockAt(level, ...toCell(player.x, player.z));
@@ -838,7 +845,7 @@ function placePlanBooby(want, fork, applied) {
   const first = BOOBY_TYPES.includes(want.type) ? want.type : null;
   const others = BOOBY_TYPES.filter((t) => t !== first).sort(() => Math.random() - 0.5);
   for (const type of first ? [first, ...others] : others) {
-    const b = placeBooby(level, { type, where }, Math.random, theme);
+    const b = placeBooby(level, { type, where, avoid: [toCell(player.x, player.z)] }, Math.random, theme);
     if (!b) continue;
     boobyArt.add(b, run.boobySeen);
     const swapped = first && type !== first ? `, for ${first} (no place for it)` : '';
@@ -855,6 +862,17 @@ function tickBooby(dt, now) {
     run.boobySeen.add(e.kind);
     logEvent(e, null);
     taunt(e);
+  }
+  if (out.events.length) drawMap(true); // a fired decoy leaves the map
+  // The seal goes first: a fall or a death below returns early.
+  if (out.seal) {
+    const res = applySeal(level, out.seal.exitId);
+    if (res) {
+      gfx.sealExit(level, out.seal.exitId, reducedQuery.matches);
+      shakeUntil = now + SLAM_MS + 450;
+      if (!hasWayForward(level, toCell(player.x, player.z))) forceFork = true; // never expected: placement and firing check it
+      drawMap(true);
+    } else console.warn('booby: ceiling drop fired but no exit to seal', out.seal.exitId);
   }
   let spared = false;
   if (out.damage > 0) {
@@ -874,15 +892,6 @@ function tickBooby(dt, now) {
     motion.grounded = false;
     if (!reducedQuery.matches) flash($('fx-look'));
   }
-  if (out.seal) {
-    const res = applySeal(level, out.seal.exitId);
-    if (res) {
-      gfx.sealExit(level, out.seal.exitId, reducedQuery.matches);
-      shakeUntil = now + SLAM_MS + 450;
-      if (!hasWayForward(level, toCell(player.x, player.z))) forceFork = true; // never expected: placement and firing check it
-      drawMap(true);
-    }
-  }
   if (out.wake) {
     const b = out.events.find((e) => e.kind === 'decoy_up');
     const room = level.boobies.find((x) => x.id === b?.id)?.blockId ?? blockAt(level, ...toCell(player.x, player.z));
@@ -900,7 +909,7 @@ function taunt(e) {
   const line = quipper.say(key, now, { force: true });
   if (line) { setText('lucifer', line, QUIP_MS + 1500); tauntUntil = now + 3000; }
   quietUntil = Math.max(quietUntil, now + 3000); // the punchline isn't talked over
-  const gloats = GOD_GLOATS[e.kind];
+  const gloats = e.kind === 'darts' && e.hit === false ? null : GOD_GLOATS[e.kind];
   if (gloats && Math.random() < 1 / 3) later(() => setText('intent', gloats[Math.floor(Math.random() * gloats.length)], 4500), 1300);
 }
 
@@ -949,7 +958,7 @@ function tickFling(dt) {
   fling.left -= step;
   pushPlayer(level, fling.x * step, fling.z * step);
   if (fling.left <= 1e-6) fling = null;
-  level.hazardMem = { x: player.x, z: player.z, known: true };
+  // hazardMem is left alone: the hazard sweep runs from last frame to here, over the thrown path.
   if (level.boobyMem) Object.assign(level.boobyMem, { x: player.x, z: player.z });
 }
 function pushPlayer(level, px, pz) {

@@ -159,11 +159,11 @@ test('quipKeyFor maps game events to quip keys', () => {
 
 // ---- Task 18: booby-trap taunts -------------------------------------------
 
-const BOOBY_KEYS = ['booby_trapdoor', 'booby_darts', 'booby_spring', 'booby_decoy', 'booby_ceiling'];
+const BOOBY_KEYS = ['booby_trapdoor', 'booby_darts', 'booby_darts_dodge', 'booby_spring', 'booby_decoy', 'booby_ceiling'];
 
 test('every booby_* taunt is a question of at most 14 words, at least 4 per trap, clean', () => {
   for (const k of BOOBY_KEYS) {
-    assert.ok(STAND_IN_QUIPS[k]?.length >= 4, k);
+    assert.ok(STAND_IN_QUIPS[k]?.length >= (k === 'booby_darts_dodge' ? 3 : 4), k);
     for (const line of STAND_IN_QUIPS[k]) {
       assert.ok(line.endsWith('?'), line);
       assert.ok(line.split(/\s+/).length <= 14, line);
@@ -196,4 +196,11 @@ test('a forced taunt jumps the 6 s gap, still one line per call, and never runs 
   }
   assert.equal(seen.size, STAND_IN_QUIPS.booby_spring.length, 'every line before any repeats');
   assert.equal(q.say('fell', 3000), null, 'a taunt restarts the gap');
+});
+
+test('dodged darts get their own taunts, not the ones for being hit', () => {
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'darts', hit: false }), 'booby_darts_dodge');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'darts', hit: true }), 'booby_darts');
+  assert.equal(quipKeyFor({ type: 'booby', kind: 'darts', hit: false, repeat: true }), null);
+  assert.ok(!STAND_IN_QUIPS.booby_darts.includes('Did you think these walls were only for leaning on?'));
 });

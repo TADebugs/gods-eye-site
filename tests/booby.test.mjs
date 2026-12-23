@@ -353,3 +353,52 @@ test('darts: standing still on the plate after a volley brings no second one', (
   for (let now = 50; now <= 12000; now += 50) total += stepBooby(level, { x: centre.x, z: centre.z }, m, 0.05, now, {}).damage;
   assert.equal(total, 6, 'one volley for one step onto the plate');
 });
+
+// ---- Fix round 1 --------------------------------------------------------------
+
+test('avoid: nothing is laid on or beside the cells to avoid (the player standing in the room)', () => {
+  let placed = 0;
+  for (let seed = 1; seed <= 60; seed++) {
+    const { level, room } = setup(5, 5);
+    const at = [room.i0 + 1, room.j0 + 3];
+    const type = ['trapdoor', 'spring'][seed % 2];
+    const b = placeBooby(level, { type, where: room.id, ignoreCap: true, avoid: [at] }, mulberry32(seed));
+    if (!b) continue;
+    placed++;
+    assert.ok(Math.max(Math.abs(b.cell[0] - at[0]), Math.abs(b.cell[1] - at[1])) > 1, `seed ${seed}: ${type} at ${b.cell} beside ${at}`);
+  }
+  assert.ok(placed > 30, `placed ${placed}`);
+});
+
+test('avoid: a decoy is not laid within reach of the player either', () => {
+  const { level, room } = setup(5, 5);
+  applyBuild(level, { op: 'way_up', block: 'B1' });
+  const centre = [room.i0 + 2, room.j0 + 2];
+  assert.equal(placeBooby(level, { type: 'decoy_up', where: room.id, ignoreCap: true, avoid: [centre] }, mulberry32(3)), null);
+  assert.ok(placeBooby(level, { type: 'decoy_up', where: room.id, ignoreCap: true }, mulberry32(3)));
+});
+
+test('a spring is never laid beside a hazard cell, so it cannot throw the player into one', () => {
+  let placed = 0;
+  for (let seed = 1; seed <= 80; seed++) {
+    const rng = mulberry32(seed);
+    const { level, c } = setup(7, 4);
+    placeHazard(level, c, { type: seed % 2 ? 'lava' : 'spikes' }, rng);
+    const b = placeBooby(level, { type: 'spring', where: c.id, ignoreCap: true }, rng);
+    if (!b) continue;
+    placed++;
+    for (const h of level.hazards) for (const hc of h.cells) {
+      assert.ok(Math.max(Math.abs(b.cell[0] - hc[0]), Math.abs(b.cell[1] - hc[1])) > 1, `seed ${seed}: spring at ${b.cell} beside hazard ${hc}`);
+    }
+  }
+  assert.ok(placed > 10, `placed ${placed}`);
+});
+
+test('a ceiling drop seals the doorway that leads in when it fires, not a stale saved id', () => {
+  const { level, c } = setup(5);
+  applyBuild(level, { op: 'way_up', block: 'B3' });
+  const b = placeBooby(level, { type: 'ceiling_drop', where: c.id }, mulberry32(8));
+  b.exitId = 'B1.gone'; // the saved id went stale (e.g. the wall was rebuilt)
+  const [from, to] = across(b, c.dir, 1.6, 1.6);
+  assert.deepEqual(walk(level, from, to).seal, { exitId: 'B1.N' });
+});

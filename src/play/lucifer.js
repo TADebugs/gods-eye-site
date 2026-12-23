@@ -109,9 +109,16 @@ export const STAND_IN_QUIPS = {
     'Was that click not polite enough?',
     'Did the click sound like a suggestion to you?',
     'When a wall clicks at you, do you usually stay for the rest?',
-    'Did you think these walls were only for leaning on?',
+    'Do you usually let the architecture throw things at you?',
     'Were you waiting for the darts to introduce themselves?',
     'Did you think the click was the whole trap?',
+  ],
+  // The darts missed: he is not impressed either.
+  booby_darts_dodge: [
+    'Did you leave before the punchline on purpose?',
+    'Were the darts slow, or are you just used to running?',
+    'Do you think the wall will miss twice?',
+    'Was that skill, or did the darts feel sorry for you?',
   ],
   booby_spring: [
     'Going somewhere?',
@@ -186,7 +193,11 @@ const QUIP_FOR_BOOBY = {
 };
 export function quipKeyFor(e) {
   if (!e || typeof e !== 'object') return null;
-  if (e.type === 'booby') return e.repeat ? null : QUIP_FOR_BOOBY[e.kind] ?? null; // re-armed darts don't taunt twice
+  if (e.type === 'booby') {
+    if (e.repeat) return null; // re-armed darts don't taunt twice
+    if (e.kind === 'darts' && e.hit === false) return 'booby_darts_dodge';
+    return QUIP_FOR_BOOBY[e.kind] ?? null;
+  }
   if (e.type === 'hazard_hit') return QUIP_FOR_HIT[hazardName(e.hazard)] ?? null;
   return QUIP_FOR[e.type] ?? null;
 }
