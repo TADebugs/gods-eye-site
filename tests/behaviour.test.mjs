@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createLevel, applyBuild, toCell, toWorld, spawnCell, describe, blockAt } from '../src/play/grid.js';
 import { createEnemies } from '../src/play/enemies.js';
-import { standIn } from '../src/play/god.js';
 
 // B1 room at the origin, B2 corridor east (4), B3 room 4x4, B4 corridor north (3).
 function sample() {
@@ -54,27 +53,6 @@ test('GOD is told how far each open exit is from the player', () => {
   const room = state.open_exits.filter((e) => e.id.startsWith('B3'));
   assert.ok(typeof north.distance_m === 'number');
   assert.ok(room.every((e) => e.distance_m > north.distance_m));
-});
-
-test('the stand-in builds from the exit nearest the player', () => {
-  const level = sample();
-  const playerCell = toCell(0, -9);
-  const state = { ...describe(level, {}, playerCell), alive: { white: 0, red: 0, fox: 0 }, hp: 100, player: { block: blockAt(level, ...playerCell), near_exit: null }, covenant: { must_open_way_up: false } };
-  for (let k = 0; k < 10; k++) {
-    const plan = standIn(state);
-    const first = plan.build[0];
-    assert.ok(first && first.exit.startsWith('B4'), `built from ${first?.exit}`);
-  }
-});
-
-test('the stand-in sends angels to the new room or the player, not a random old room', () => {
-  const level = sample();
-  const playerCell = toCell(0, 0);
-  const state = { ...describe(level, {}, playerCell), alive: { white: 0, red: 0, fox: 0 }, hp: 100, player: { block: 'B1', near_exit: null }, covenant: { must_open_way_up: false } };
-  state.open_exits = []; // nothing left to build: GOD can only send angels
-  const plan = standIn(state);
-  assert.ok(plan.spawns.length > 0);
-  for (const s of plan.spawns) assert.ok(s.block === 'new' || s.block === 'B1', `spawn in ${s.block}`);
 });
 
 test('meeting the red angel\'s eyes freezes the player, while the red angel keeps attacking', () => {

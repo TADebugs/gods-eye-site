@@ -1,5 +1,6 @@
 // When GOD looks, what he is told, and what happens when the live model is not
 // available (a scripted stand-in that follows the same rules, clearly labelled).
+import { pickLayout } from './forks.js';
 
 export const CADENCE = {
   firstLookMs: 6000,
@@ -27,58 +28,101 @@ export async function askGod({ views, state, history, live }) {
   return { ...standIn(state), fallbackReason: 'look_limit' };
 }
 
-const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const LIMITS = { white: 3, red: 1, fox: 1 };
+const wallOf = (id) => id.replace(/\.[LR]$/, '');
 
 // A rule-based GOD used when the live model can't answer. Same output shape.
-export function standIn(state) {
+// Works from `state` only; repairFork (Task 7) makes the fork valid.
+export function standIn(state, rng = Math.random) {
+  const pick = (list) => list[Math.floor(rng() * list.length)];
   const build = [];
   const spawns = [];
   const exits = state.open_exits ?? [];
   const rooms = (state.blocks ?? []).filter((b) => b.kind === 'room');
   const alive = state.alive ?? { white: 0, red: 0, fox: 0 };
   const totalAlive = alive.white + alive.red + alive.fox;
+  const here = state.player?.block ?? 'B1';
+  let fork = null;
   let intent;
   let question;
 
-  if (state.covenant?.must_open_way_up && !state.way_up) {
-    const room = rooms[rooms.length - 1] ?? rooms[0];
-    build.push({ op: 'way_up', block: room.id, exit: null, length: null, size: null, dead_end: null });
-    intent = 'The Covenant binds me. Let it climb.';
-    question = 'Why would something that wants you gone show you the way up?';
-  } else {
-    // Build where the player is: the seam they stand at, else the nearest
-    // exit on foot that has room to grow (a coin flip between the two
-    // nearest keeps it from being predictable).
-    const near = exits.find((e) => e.id === state.player?.near_exit && e.max_corridor >= 2);
-    const usable = exits.filter((e) => e.max_corridor >= 2 && e.distance_m !== null)
-      .sort((a, b) => (a.distance_m ?? 99) - (b.distance_m ?? 99));
-    const pickNearby = usable.length > 1 && (usable[1].distance_m ?? 99) - (usable[0].distance_m ?? 99) <= 3 && Math.random() < 0.5 ? usable[1] : usable[0];
-    const exit = near ?? pickNearby;
-    if (exit && exit.max_corridor >= 2) {
-      const decoy = (state.blocks?.length ?? 0) > 4 && Math.random() < 0.25;
-      build.push({ op: 'corridor', exit: exit.id, length: Math.min(exit.max_corridor, 3 + Math.floor(Math.random() * 3)), dead_end: decoy, block: null, size: null });
-      if (!decoy) build.push({ op: 'room', exit: 'prev', size: 4, block: null, length: null, dead_end: null });
-      intent = decoy ? 'Give it a hallway to nowhere.' : near ? 'It wants that wall. Let it have a trap.' : 'Extend the maze. Watch it choose.';
-      question = decoy ? 'Have you noticed this passage has no seam at its end?' : 'Why did the wall open exactly where you were standing?';
+  const usable = exits
+    .filter((e) => e.max_corridor >= 2 && e.distance_m !== null && e.distance_m !== undefined)
+    .sort((a, b) => (b.block === here) - (a.block === here) || a.distance_m - b.distance_m);
+  const route = (id, exit, ex, extra = {}) => ({
+    id,
+    exit,
+    length: Math.max(2, Math.min(5, ex.max_corridor, 2 + Math.floor(rng() * 4))),
+    room_size: Math.max(3, Math.min(5, ex.max_room ?? 5, 3 + Math.floor(rng() * 3))),
+    hidden: false,
+    way_up: false,
+    hazard: null,
+    waiting: [],
+    ...extra,
+  });
+
+  if (state.fork_open) {
+    intent = 'Two roads stand open. Let it choose.';
+    question = 'Which road would you have taken if you could not see the other?';
+  } else if (!usable.length) {
+    if (state.covenant?.must_open_way_up && !state.way_up && rooms.length) {
+      const room = rooms[rooms.length - 1];
+      build.push({ op: 'way_up', block: room.id, exit: null, length: null, size: null, dead_end: null });
+      intent = 'The Covenant binds me. Let it climb.';
+      question = 'Why would something that wants you gone show you the way up?';
     } else {
       intent = 'Let it wait in the dark.';
       question = 'What is GOD waiting for?';
     }
+  } else if (state.covenant?.must_open_way_up && !state.way_up) {
+    fork = { layout: 'two_walls', routes: [route('A', usable[0].id, usable[0], { way_up: true })] };
+    intent = 'The Covenant binds me. Let it climb.';
+    question = 'Why would something that wants you gone show you the way up?';
+  } else {
+    let layout = pickLayout(rng);
+    const nearest = usable[0];
+    const other = usable.find((e) => wallOf(e.id) !== wallOf(nearest.id));
+    if (layout !== 'side_by_side' && !other) layout = 'side_by_side';
+    const routes =
+      layout === 'side_by_side'
+        ? [route('A', `${nearest.id}.L`, nearest), route('B', `${nearest.id}.R`, nearest)]
+        : [route('A', nearest.id, nearest), route('B', other.id, other)];
+    if (layout === 'one_hidden') routes[Math.floor(rng() * 2)].hidden = true;
+    fork = { layout, routes };
+    intent = layout === 'one_hidden' ? 'One road shows itself. The other waits unseen.' : 'Two roads. Both go on. Watch it choose.';
+    question = layout === 'one_hidden' ? 'Why does only one of the doors let you see it?' : 'Why did the wall open exactly where you were standing?';
   }
 
-  // Angels come out of what GOD just built, or straight into the player's block.
-  const target = build.some((b) => b.op === 'room' || b.op === 'corridor') ? 'new' : state.player?.block ?? 'B1';
+  // Angels come straight into the player's block (or "new" for forced single roads).
+  const target = build.some((b) => b.op === 'room' || b.op === 'corridor') ? 'new' : here;
+  const room = { ...LIMITS };
+  for (const k of Object.keys(room)) room[k] = Math.max(0, room[k] - (alive[k] ?? 0));
+  const spend = (enemy) => {
+    if (room[enemy] <= 0) return false;
+    room[enemy]--;
+    return true;
+  };
   if (totalAlive < 3) {
-    if ((state.kills_level ?? 0) >= 3 && alive.red === 0) {
+    if ((state.kills_level ?? 0) >= 3 && alive.red === 0 && spend('red')) {
       spawns.push({ enemy: 'red', block: target, delay_seconds: 4 });
       intent = 'It is getting confident. Send the red one.';
       question = 'What happens if you look it in the eyes?';
-    } else if ((state.hp ?? 100) < 60 && alive.fox === 0) {
+    } else if ((state.hp ?? 100) < 60 && alive.fox === 0 && spend('fox')) {
       spawns.push({ enemy: 'fox', block: target, delay_seconds: 2 });
       question = 'Why would GOD send you something that can heal you?';
-    } else {
+    } else if (spend('white')) {
       spawns.push({ enemy: 'white', block: target, delay_seconds: 3 });
-      if ((state.level ?? 1) > 1 || (state.kills_total ?? 0) > 2) spawns.push({ enemy: 'white', block: target, delay_seconds: 9 });
+      if (((state.level ?? 1) > 1 || (state.kills_total ?? 0) > 2) && spend('white')) spawns.push({ enemy: 'white', block: target, delay_seconds: 9 });
+    }
+  }
+
+  // An ambush (or, when hurt, a gift) waits in one road's room, never the way up.
+  if (fork && rng() < 0.5) {
+    const open = fork.routes.filter((r) => !r.way_up);
+    if (open.length) {
+      const r = pick(open);
+      if ((state.hp ?? 100) < 50 && spend('fox')) r.waiting.push({ enemy: 'fox', count: 1 });
+      else if (spend('white')) r.waiting.push({ enemy: 'white', count: 1 });
     }
   }
 
@@ -86,8 +130,9 @@ export function standIn(state) {
     intent,
     reasoning: 'Scripted stand-in: the live model was not available, so a rule-based GOD made this plan from the same state.',
     build,
+    fork,
     spawns,
-    mood: Math.random() < 0.3 ? { torches: pick(['dim', 'normal']), fog: pick(['normal', 'thick']) } : null,
+    mood: rng() < 0.3 ? { torches: pick(['dim', 'normal']), fog: pick(['normal', 'thick']) } : null,
     teleport_to: null,
     lucifer_question: question,
     source: 'stand-in',
